@@ -151,107 +151,52 @@ class Xiangqi3DApp {
     requestAnimationFrame(this.animate);
   }
 
-  createBlobAIWorker() {
-    if (typeof window.__xiangqiAIWorkerBootstrap !== 'function') return null;
-    try {
-      const src = `(${window.__xiangqiAIWorkerBootstrap.toString()})();`;
-      const blob = new Blob([src], { type: 'application/javascript' });
-      const blobUrl = URL.createObjectURL(blob);
-      const worker = new Worker(blobUrl);
-      worker._isBlobWorker = true;
-      return worker;
-    } catch (_) {
-      return null;
-    }
-  }
-
-  bindAIWorkerEvents(worker) {
-    if (!worker) return;
-    worker.onmessage = (e) => {
-      this.aiWorkerVerified = true;
-      const data = e.data;
-      if (data.type === 'progress') {
-        this.updateTelemetryUI(data.depth, data.nodes, data.score, this.engine.turn);
-      } else if (data.type === 'result') {
-        this.updateTelemetryUI(data.depth, data.nodes, data.score, this.engine.turn);
-        if (this.aiCallback) {
-          const cb = this.aiCallback;
-          this.aiCallback = null;
-          cb(data.move);
-        }
-      }
-    };
-    worker.onerror = () => {
-      const cb = this.aiCallback;
-      const reqPayload = this.lastAIPayload;
-      const wasBlob = Boolean(worker._isBlobWorker);
-      try { worker.terminate(); } catch (_) { }
-      if (this.aiWorker === worker) {
-        this.aiWorker = null;
-      }
-      if (!wasBlob) {
-        const blobWorker = this.createBlobAIWorker();
-        if (blobWorker) {
-          this.aiWorker = blobWorker;
-          this.bindAIWorkerEvents(blobWorker);
-          if (cb && reqPayload) {
-            try {
-              blobWorker.postMessage(reqPayload);
-              return;
-            } catch (_) { }
-          }
-          return;
-        }
-      }
-      this.aiCallback = null;
-      if (cb && reqPayload) {
-        this.runMainThreadAIFallback(reqPayload, cb);
-      }
-    };
-  }
-
   initAIWorker() {
-    this.aiWorker = null;
-    this.aiCallback = null;
-    this.aiWorkerVerified = false;
-    const isFileProtocol = true;
-    if (isFileProtocol) {
-      const blobWorker = this.createBlobAIWorker();
-      if (blobWorker) {
-        this.aiWorker = blobWorker;
-        this.bindAIWorkerEvents(blobWorker);
+    if (window.location.protocol !== 'file:') {
+      try {
+        this.aiWorker = new Worker('ChineseChessJS/ai-worker.js?v=20261021');
         return;
-      }
+      } catch (_) { }
     }
+
+    if (typeof window.__xiangqiAIWorkerBootstrap !== 'function') return;
+    const source = `(${window.__xiangqiAIWorkerBootstrap.toString()})();`;
+    const url = URL.createObjectURL(new Blob([source], { type: 'application/javascript' }));
     try {
-      this.aiWorker = new Worker('ChineseChessJS/ai-worker.js?v=20261021');
-      this.bindAIWorkerEvents(this.aiWorker);
+      this.aiWorker = new Worker(url);
     } catch (_) {
-      const blobWorker = this.createBlobAIWorker();
-      if (blobWorker) {
-        this.aiWorker = blobWorker;
-        this.bindAIWorkerEvents(blobWorker);
-      }
+      this.aiWorker = null;
+    } finally {
+      URL.revokeObjectURL(url);
     }
   }
 
-  runMainThreadAIFallback(payload, callback) {
-    setTimeout(() => {
-      if (typeof window.runXiangqiAIEngine === 'function') {
-        const res = window.runXiangqiAIEngine(payload, (prog) => {
-          this.updateTelemetryUI(prog.depth, prog.nodes, prog.score, payload.turn);
-        });
-        this.updateTelemetryUI(res.depth, res.nodes, res.score, payload.turn);
-        callback(res.move);
-        return;
+  cancelAISearch() {
+    if (!this.aiRequest) return;
+    clearTimeout(this.aiRequest.timer);
+    this.aiRequest = null;
+    this.aiWorker?.terminate();
+    this.aiWorker = null;
+    this.isBusy = false;
+    const badge = document.getElementById('ai-thinking');
+    badge?.classList.add('hidden');
+    badge?.classList.remove('inline-flex');
+  }
+
+  getFallbackAIMove(color, forbiddenMoves) {
+    let firstLegal = null;
+    for (let r = 0; r < 10; r++) {
+      for (let c = 0; c < 9; c++) {
+        if (this.engine.board[r][c]?.color !== color) continue;
+        for (const move of this.engine.getLegalMoves(r, c)) {
+          firstLegal ??= move;
+          if (!forbiddenMoves.some(f =>
+            f.fr === move.fr && f.fc === move.fc && f.tr === move.tr && f.tc === move.tc
+          )) return move;
+        }
       }
-      const forbiddenMoves = payload.forbiddenMoves || [];
-      const allMoves = this.engine.getAllLegalMoves(payload.turn);
-      const safeMoves = allMoves.filter(
-        m => !forbiddenMoves.some(f => f.fr === m.fr && f.fc === m.fc && f.tr === m.tr && f.tc === m.tc)
-      );
-      callback((safeMoves.length > 0 ? safeMoves : allMoves)[0] || null);
-    }, 30);
+    }
+    return firstLegal;
   }
 
   updateTelemetryUI(depth, nodes, scoreFromMover, moverColor) {
@@ -305,6 +250,8 @@ class Xiangqi3DApp {
   }
 
   requestAIMove(color, difficulty, callback) {
+    this.cancelAISearch();
+    this.isBusy = true;
     const historyMoves = this.engine.history.map(h => h.move);
     const forbiddenMoves = this.engine.getForbiddenRepetitionMoves(color);
 
@@ -348,33 +295,47 @@ class Xiangqi3DApp {
       forbiddenMoves,
       historyBoards
     };
-    this.lastAIPayload = payload;
+    if (!this.aiWorker) this.initAIWorker();
+    const worker = this.aiWorker;
+    const request = { timer: null };
+    this.aiRequest = request;
+    this.updateUI(this.engine.isInCheck(this.engine.turn));
 
-    if (!this.aiWorker) {
-      this.initAIWorker();
+    const fallback = () => {
+      if (this.aiRequest !== request) return;
+      clearTimeout(request.timer);
+      this.aiRequest = null;
+      worker?.terminate();
+      this.aiWorker = null;
+      this.resetTelemetryUI(difficulty === 'grandmaster_hint' ? 'AI 快速提示' : 'AI 快速落子');
+      callback(this.getFallbackAIMove(color, forbiddenMoves));
+    };
+
+    if (!worker) {
+      request.timer = setTimeout(fallback, 0);
+      return;
     }
-    if (this.aiWorker) {
-      this.aiCallback = callback;
-      try {
-        this.aiWorker.postMessage(payload);
-        const workerAtRequest = this.aiWorker;
-        const callbackAtRequest = callback;
-        const timeoutMs = (difficulty === 'inferno' || difficulty === 'grandmaster_hint') ? 10000 : 5000;
-        setTimeout(() => {
-          if (this.aiWorker === workerAtRequest && this.aiCallback === callbackAtRequest) {
-            this.aiCallback = null;
-            try { workerAtRequest.terminate(); } catch (_) { }
-            this.aiWorker = null;
-            this.initAIWorker();
-            this.runMainThreadAIFallback(payload, callbackAtRequest);
-          }
-        }, timeoutMs);
-      } catch (_) {
-        this.aiCallback = null;
-        this.runMainThreadAIFallback(payload, callback);
+
+    worker.onmessage = ({ data }) => {
+      if (this.aiRequest !== request) return;
+      if (data.type !== 'progress' && data.type !== 'result') return;
+      this.updateTelemetryUI(data.depth, data.nodes, data.score, color);
+      if (data.type === 'result') {
+        clearTimeout(request.timer);
+        this.aiRequest = null;
+        callback(data.move);
       }
-    } else {
-      this.runMainThreadAIFallback(payload, callback);
+    };
+    worker.onerror = fallback;
+    worker.onmessageerror = fallback;
+
+    const timeoutMs = difficulty === 'inferno' || difficulty === 'grandmaster_hint' ? 10000 : 5000;
+    request.timer = setTimeout(fallback, timeoutMs);
+    try {
+      worker.postMessage(payload);
+    } catch (_) {
+      clearTimeout(request.timer);
+      request.timer = setTimeout(fallback, 0);
     }
   }
 
@@ -1389,12 +1350,12 @@ class Xiangqi3DApp {
 
     if (btnUndo) {
       if (this.replayMode) {
-        btnUndo.disabled = this.isBusy || (this.replayStepIndex || 0) <= 0;
+        btnUndo.disabled = (this.isBusy && !this.aiRequest) || (this.replayStepIndex || 0) <= 0;
         btnUndo.classList.toggle('ring-2', Boolean(this.replayTrialCheckmated));
         btnUndo.classList.toggle('ring-amber-500', Boolean(this.replayTrialCheckmated));
         btnUndo.classList.toggle('bg-amber-100', Boolean(this.replayTrialCheckmated));
       } else {
-        btnUndo.disabled = this.engine.history.length === 0 || this.isBusy || this.gameOver || Boolean(this.pendingUndoRequest);
+        btnUndo.disabled = this.engine.history.length === 0 || (this.isBusy && !this.aiRequest) || this.gameOver || Boolean(this.pendingUndoRequest);
         btnUndo.classList.remove('ring-2', 'ring-amber-500', 'bg-amber-100');
       }
     }
@@ -1548,7 +1509,8 @@ class Xiangqi3DApp {
       this.undoMoveInReplay?.();
       return;
     }
-    if (this.isBusy || this.engine.history.length === 0) return;
+    if ((this.isBusy && !this.aiRequest) || this.engine.history.length === 0) return;
+    this.cancelAISearch();
     if (this.onlineRole && this.conn?.open && !isRemoteApproved) {
       if (this.pendingUndoRequest) return;
       this.pendingUndoRequest = true;
@@ -1850,7 +1812,7 @@ class Xiangqi3DApp {
     this.hideAllActionModals?.();
     this.sfx.playSelect();
     this.isBusy = false;
-    this.aiCallback = null;
+    this.cancelAISearch();
     this.activeAnimations = [];
     this.closeModalOnly();
     this.toggleVFXDrawer(false);
@@ -1887,7 +1849,7 @@ class Xiangqi3DApp {
     this.hideAllActionModals?.();
     this.sfx.playSelect();
     this.isBusy = false;
-    this.aiCallback = null;
+    this.cancelAISearch();
     this.activeAnimations = [];
     this.closeModalOnly();
     this.toggleVFXDrawer(false);

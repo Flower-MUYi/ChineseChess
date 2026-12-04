@@ -63,7 +63,7 @@ Object.assign(Xiangqi3DApp.prototype, {
     this.gameOver = false;
     this.endgameReasonText = null;
     this.isBusy = false;
-    this.aiCallback = null;
+    this.cancelAISearch();
     this.selectedSquare = null;
     this.clearLegalMoveIndicators();
     this.clearCheckmateVFX();
@@ -235,6 +235,7 @@ Object.assign(Xiangqi3DApp.prototype, {
       this.exitReplayMode(false);
     }
 
+    this.cancelAISearch();
     this.editorFirstTurn = turn;
     this.engine.board = board;
     this.engine.turn = turn;

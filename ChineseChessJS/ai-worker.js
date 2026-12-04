@@ -1577,13 +1577,11 @@ if (typeof self !== 'undefined' && typeof window === 'undefined') {
     const res = runXiangqiAIEngine(e.data, (prog) => self.postMessage(prog));
     self.postMessage(res);
   };
-} else if (typeof window !== "undefined") {
-  window.runXiangqiAIEngine = runXiangqiAIEngine;
 }
-return runXiangqiAIEngine;
+}
 
-}
-const runXiangqiAIEngine = __xiangqiAIWorkerBootstrap();
-if (typeof window !== "undefined") {
+if (typeof window === "undefined") {
+  __xiangqiAIWorkerBootstrap();
+} else {
   window.__xiangqiAIWorkerBootstrap = __xiangqiAIWorkerBootstrap;
 }

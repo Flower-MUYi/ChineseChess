@@ -165,9 +165,7 @@ Object.assign(Xiangqi3DApp.prototype, {
     this.stopReplayAutoPlay();
     this.sfx.playSelect();
     this.isBusy = false;
-    this.aiCallback = null;
-    document.getElementById('ai-thinking')?.classList.add('hidden');
-    document.getElementById('ai-thinking')?.classList.remove('inline-flex');
+    this.cancelAISearch();
     this.clearCheckmateVFX();
     this.clearCheckmateHighlights();
     this.clearGrandmasterHint3D?.();
@@ -257,7 +255,7 @@ Object.assign(Xiangqi3DApp.prototype, {
   },
 
   undoMoveInReplay() {
-    if (!this.replayMode || this.isBusy) return;
+    if (!this.replayMode || (this.isBusy && !this.aiRequest)) return;
     this.stopReplayAutoPlay();
     this.hideIllegalMovePrompt();
     this.hideCycleWarningBanner();
@@ -387,9 +385,7 @@ Object.assign(Xiangqi3DApp.prototype, {
   exitReplayMode(restoreBoard = true) {
     this.stopReplayAutoPlay();
     this.isBusy = false;
-    this.aiCallback = null;
-    document.getElementById('ai-thinking')?.classList.add('hidden');
-    document.getElementById('ai-thinking')?.classList.remove('inline-flex');
+    this.cancelAISearch();
     this.replayMode = false;
     this.replayBranchActive = false;
     this.replayTrialCheckmated = false;
@@ -469,6 +465,7 @@ Object.assign(Xiangqi3DApp.prototype, {
 
   applyReplaySnapshotAt(stepIndex, animateMove = false, onAnimDone = null) {
     if (!this.replaySnapshots || this.replaySnapshots.length === 0) return;
+    this.cancelAISearch();
     const totalSteps = this.replaySnapshots.length - 1;
     const targetIdx = Math.max(0, Math.min(totalSteps, stepIndex));
 
@@ -648,21 +645,21 @@ Object.assign(Xiangqi3DApp.prototype, {
   },
 
   jumpToReplayStep(idx) {
-    if (this.isBusy) return;
+    if (this.isBusy && !this.aiRequest) return;
     this.stopReplayAutoPlay();
     this.sfx.playSelect();
     this.applyReplaySnapshotAt(idx, false);
   },
 
   replayFirstStep() {
-    if (this.isBusy) return;
+    if (this.isBusy && !this.aiRequest) return;
     this.stopReplayAutoPlay();
     this.sfx.playSelect();
     this.applyReplaySnapshotAt(0, false);
   },
 
   replayPrevStep() {
-    if (this.isBusy) return;
+    if (this.isBusy && !this.aiRequest) return;
     this.stopReplayAutoPlay();
     if (this.replayStepIndex <= 0) return;
     this.sfx.playSelect();
@@ -670,7 +667,7 @@ Object.assign(Xiangqi3DApp.prototype, {
   },
 
   replayNextStep() {
-    if (this.isBusy) return;
+    if (this.isBusy && !this.aiRequest) return;
     this.stopReplayAutoPlay();
     const total = (this.replaySnapshots?.length || 1) - 1;
     if (this.replayStepIndex >= total) return;
@@ -678,7 +675,7 @@ Object.assign(Xiangqi3DApp.prototype, {
   },
 
   replayLastStep() {
-    if (this.isBusy) return;
+    if (this.isBusy && !this.aiRequest) return;
     this.stopReplayAutoPlay();
     this.sfx.playSelect();
     const total = (this.replaySnapshots?.length || 1) - 1;
