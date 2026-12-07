@@ -367,7 +367,7 @@ function isInCheck(color, board) {
   return false;
 }
 
-function generateLegalMoves(color, board, capturesOnly = false) {
+function generateLegalMoves(color, board, capturesOnly = false, firstOnly = false) {
   const legal = [];
   for (let r = 0; r < 10; r++) {
     for (let c = 0; c < 9; c++) {
@@ -379,11 +379,13 @@ function generateLegalMoves(color, board, capturesOnly = false) {
           const saved = board[m.tr][m.tc];
           board[m.tr][m.tc] = p;
           board[m.fr][m.fc] = null;
-          if (!isInCheck(color, board)) {
-            legal.push(m);
-          }
+          const inCheck = isInCheck(color, board);
           board[m.fr][m.fc] = p;
           board[m.tr][m.tc] = saved;
+          if (!inCheck) {
+            legal.push(m);
+            if (firstOnly) return legal;
+          }
         }
       }
     }
@@ -985,21 +987,25 @@ function quiescence(board, alpha, beta, color, qDepth) {
   if (stopSearch) return 0;
 
   const isGM = currentDifficulty === 'inferno' || currentDifficulty === 'grandmaster_hint';
-  if (qDepth <= (isGM ? -10 : -6)) return evaluateGrandmaster(board, color, isGM);
-
   const inChk = isInCheck(color, board);
+  const terminalScore = (inChk ? -29000 : -28500) + (10 - qDepth) * 10;
+  const hasLegalMove = () => generateLegalMoves(color, board, false, true).length > 0;
+  if (qDepth <= (isGM ? -10 : -6)) {
+    return hasLegalMove() ? evaluateGrandmaster(board, color, isGM) : terminalScore;
+  }
 
   if (!inChk) {
     const standPat = evaluateGrandmaster(board, color, isGM);
-    if (standPat >= beta) return beta;
+    if (standPat >= beta) return hasLegalMove() ? beta : terminalScore;
     if (standPat > alpha) alpha = standPat;
-    if (qDepth <= (isGM ? -6 : -4)) return standPat;
+    if (qDepth <= (isGM ? -6 : -4)) return hasLegalMove() ? standPat : terminalScore;
   }
 
   const generateAll = inChk || (isGM && qDepth === 0);
   const rawMoves = generateLegalMoves(color, board, !generateAll);
   if (rawMoves.length === 0) {
-    return inChk ? (-29000 + (10 - qDepth) * 10) : (-28500 + (10 - qDepth) * 10);
+    // An empty capture list is not stalemate if a quiet move is legal.
+    return !generateAll && hasLegalMove() ? alpha : terminalScore;
   }
 
   const nextColor = color === AI_RED ? AI_BLACK : AI_RED;

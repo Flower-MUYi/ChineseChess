@@ -57,8 +57,24 @@ Object.assign(Xiangqi3DApp.prototype, {
       this.showCenterCallout('联机对局中不能打开残局工坊', this.onlineRole);
       return;
     }
-    if (this.isBusy) return;
+    if (this.isBusy || this.endgameEditor) return;
     if (this.replayMode) this.exitReplayMode(false);
+    const currentEngine = this.engine;
+    this.endgameEditorSession = {
+      engine: currentEngine,
+      editorFirstTurn: this.editorFirstTurn,
+      gameOver: this.gameOver,
+      endgameReasonText: this.endgameReasonText,
+      evaluationWidth: document.getElementById('eval-bar-red')?.style.width,
+      evaluationText: document.getElementById('ai-telemetry-text')?.textContent
+    };
+    const draft = new XiangqiEngine();
+    draft.variantMode = currentEngine.variantMode;
+    draft.board = currentEngine.cloneBoard();
+    draft.nextPieceId = currentEngine.nextPieceId;
+    draft.turn = currentEngine.turn;
+    draft.clearCapturesAndHistory();
+    this.engine = draft;
     this.endgameEditor = true;
     this.gameOver = false;
     this.endgameReasonText = null;
@@ -71,6 +87,7 @@ Object.assign(Xiangqi3DApp.prototype, {
     document.getElementById('custom-endgame-panel')?.classList.remove('hidden');
     this.chooseEditorPiece('r', 'k');
     this.resetTelemetryUI?.();
+    this.updateUI(this.engine.isInCheck(this.engine.turn));
   },
 
   chooseEditorPiece(color, type) {
@@ -103,10 +120,16 @@ Object.assign(Xiangqi3DApp.prototype, {
       this.engine.board[r][c] = null;
     } else {
       this.engine.board[r][c] = {
-        id: Date.now() + r * 9 + c,
+        id: this.engine.allocPieceId(),
         color: this.editorPiece.color,
         type: this.editorPiece.type,
-        char: PIECE_CHARS[this.editorPiece.color][this.editorPiece.type]
+        realType: this.editorPiece.type,
+        posType: this.editorPiece.type,
+        char: PIECE_CHARS[this.editorPiece.color][this.editorPiece.type],
+        realChar: PIECE_CHARS[this.editorPiece.color][this.editorPiece.type],
+        isHidden: false,
+        originR: r,
+        originC: c
       };
     }
     this.engine.turn = RED;
@@ -118,48 +141,70 @@ Object.assign(Xiangqi3DApp.prototype, {
     return true;
   },
 
+  countPositionKings(board) {
+    let red = 0;
+    let black = 0;
+    for (const row of board) {
+      for (const piece of row) {
+        if (piece?.type !== 'k') continue;
+        if (piece.color === RED) red++;
+        if (piece.color === BLACK) black++;
+      }
+    }
+    return { red, black };
+  },
+
   exitEndgameEditor(startGame) {
     if (!this.endgameEditor) return;
+    const session = this.endgameEditorSession;
     if (startGame) {
-      let redKing = false, blackKing = false;
-      for (const row of this.engine.board) {
-        for (const p of row) {
-          if (p && p.type === 'k') {
-            if (p.color === RED) redKing = true;
-            else blackKing = true;
-          }
-        }
-      }
-      if (!redKing || !blackKing) {
-        this.showIllegalMovePrompt({ icon: 'info', title: '残局布阵提示', message: '请放置红【帥】与黑【將】后再开始。' }, 2400);
+      const { red, black } = this.countPositionKings(this.engine.board);
+      if (red !== 1 || black !== 1) {
+        this.showIllegalMovePrompt({
+          icon: 'info', title: '残局布阵提示', message: '红【帥】和黑【將】必须各有一枚。'
+        }, 2400);
         return;
       }
-      this.customEndgameSnapshot = this.engine.board.map(row => row.map(piece => piece ? { ...piece } : null));
     }
     this.endgameEditor = false;
+    this.endgameEditorSession = null;
     document.getElementById('custom-endgame-panel')?.classList.add('hidden');
+    this.selectedSquare = null;
+    this.clearLegalMoveIndicators();
+    if (!startGame && session) {
+      this.engine = session.engine;
+      this.editorFirstTurn = session.editorFirstTurn;
+      this.gameOver = session.gameOver;
+      this.endgameReasonText = session.endgameReasonText;
+      this.syncPiecesFromEngine();
+      const evaluation = document.getElementById('eval-bar-red');
+      const telemetry = document.getElementById('ai-telemetry-text');
+      if (evaluation && session.evaluationWidth != null) evaluation.style.width = session.evaluationWidth;
+      if (telemetry && session.evaluationText != null) telemetry.textContent = session.evaluationText;
+      this.updateRestartButtonLabel();
+      this.updateUI(this.engine.isInCheck(this.engine.turn));
+      return;
+    }
+    if (!startGame) return;
     this.engine.turn = this.editorFirstTurn || RED;
     this.engine.clearCapturesAndHistory?.();
+    this.customEndgameSnapshot = this.engine.cloneBoard();
     this.gameOver = false;
     this.endgameReasonText = null;
-    this.selectedSquare = null;
     this.syncPiecesFromEngine();
-
-    if (startGame) {
-      this.initReplaySession?.(this.engine.board, this.engine.turn, 'endgame');
-      this.setGameMode(this.onlineRole ? 'pvp' : 'inferno');
-      this.updateRestartButtonLabel();
-      if (this.conn?.open) {
-        this.conn.send({
-          type: 'sync_board',
-          fen: this.exportBoardToFEN(this.engine.board, this.engine.turn),
-          isCustomEndgame: true
-        });
-      }
-    }
+    this.setLastMoveMarkers?.(null, null);
+    this.initReplaySession?.(this.engine.board, this.engine.turn, 'endgame');
     this.resetTelemetryUI?.();
+    this.setGameMode(this.onlineRole ? 'pvp' : 'inferno');
     this.updateRestartButtonLabel();
     this.updateUI(this.engine.isInCheck(this.engine.turn));
+    if (this.conn?.open) {
+      this.conn.send({
+        type: 'sync_board',
+        fen: this.exportBoardToFEN(this.engine.board, this.engine.turn),
+        isCustomEndgame: true
+      });
+    }
   },
 
   toggleEditorTurn() {
@@ -193,8 +238,9 @@ Object.assign(Xiangqi3DApp.prototype, {
       const rows = parts[0].split('/');
       if (rows.length !== 10) return null;
       const board = Array.from({ length: 10 }, () => Array(9).fill(null));
-      let fallbackId = Date.now() % 1000000 + 500;
-      let redKing = false, blackKing = false;
+      const mover = parts[1]?.toLowerCase();
+      if (mover && !['w', 'r', 'b'].includes(mover)) return null;
+      let fallbackId = 1;
       for (let r = 0; r < 10; r++) {
         let c = 0;
         for (const ch of rows[r]) {
@@ -202,23 +248,28 @@ Object.assign(Xiangqi3DApp.prototype, {
           const type = ch.toLowerCase();
           if (!PIECE_CHARS.r[type] || c >= 9) return null;
           const color = ch === ch.toUpperCase() ? RED : BLACK;
-          const pid = this.engine?.allocPieceId ? this.engine.allocPieceId() : (fallbackId++);
-          board[r][c++] = {
-            id: pid,
+          board[r][c] = {
+            id: fallbackId++,
             color,
             type,
             realType: type,
             posType: type,
             char: PIECE_CHARS[color][type],
             realChar: PIECE_CHARS[color][type],
-            isHidden: false
+            isHidden: false,
+            originR: r,
+            originC: c
           };
-          if (type === 'k') { if (color === RED) redKing = true; else blackKing = true; }
+          c++;
         }
         if (c !== 9) return null;
       }
-      if (!redKing || !blackKing) return null;
-      const turn = parts[1] === 'b' ? BLACK : RED;
+      const { red, black } = this.countPositionKings(board);
+      if (red !== 1 || black !== 1) return null;
+      if (this.engine?.allocPieceId) {
+        for (const row of board) for (const piece of row) if (piece) piece.id = this.engine.allocPieceId();
+      }
+      const turn = mover === 'b' ? BLACK : RED;
       return { board, turn };
     } catch (_) {
       return null;
@@ -235,6 +286,8 @@ Object.assign(Xiangqi3DApp.prototype, {
       this.exitReplayMode(false);
     }
 
+    if (options.variantMode) this.variantMode = this.engine.variantMode = options.variantMode;
+    this.engine.invalidateTacticalCache?.();
     this.editorFirstTurn = turn;
     this.engine.board = board;
     this.engine.turn = turn;
@@ -279,9 +332,16 @@ Object.assign(Xiangqi3DApp.prototype, {
     const turn = this.endgameEditor ? this.editorFirstTurn : this.engine.turn;
     const url = new URL(window.location.href);
     url.searchParams.delete('room');
-    url.searchParams.delete('replay');
-    url.searchParams.set('fen', this.exportBoardToFEN(board, turn));
-    url.searchParams.set('mode', this.gameMode);
+    const isJieqi = this.engine.variantMode === 'jieqi';
+    if (isJieqi) {
+      url.searchParams.delete('fen');
+      url.searchParams.delete('mode');
+      url.searchParams.set('replay', this.encodeJieqiShare('position', board, turn));
+    } else {
+      url.searchParams.delete('replay');
+      url.searchParams.set('fen', this.exportBoardToFEN(board, turn));
+      url.searchParams.set('mode', this.gameMode);
+    }
 
     this.currentShareUrl = url.toString();
     this.currentShareKind = 'endgame';
@@ -289,7 +349,7 @@ Object.assign(Xiangqi3DApp.prototype, {
     const modalTitle = document.getElementById('share-modal-title');
     const modalSub = document.getElementById('share-modal-subtitle');
     const modalBadge = document.getElementById('share-modal-badge');
-    if (modalTitle) modalTitle.textContent = '残局战帖 · 分享挑战';
+    if (modalTitle) modalTitle.textContent = isJieqi ? '揭棋战帖 · 分享盘面' : '残局战帖 · 分享挑战';
     if (modalSub) modalSub.textContent = '长按海报、点击分享图片或选择下方社交平台转发';
     if (modalBadge) modalBadge.textContent = '局';
 
@@ -297,18 +357,19 @@ Object.assign(Xiangqi3DApp.prototype, {
       ? this.engine.history[this.engine.history.length - 1].move
       : null;
 
-    this.renderEndgamePoster(board, turn, this.currentShareUrl, {
-      posterTitle: '中国象棋 · 残局战帖',
-      badgeText: turn === BLACK ? '● 黑方先行 · 破阵挑战' : '● 红方先行 · 破阵挑战',
+    this.showSharePoster(board, turn, this.currentShareUrl, {
+      posterTitle: isJieqi ? '中国揭棋 · 盘面战帖' : '中国象棋 · 残局战帖',
+      badgeText: isJieqi && this.gameOver && this.replayOutcome ? '● ' + this.replayOutcome.title : (turn === BLACK ? '● 黑方先行 · 破阵挑战' : '● 红方先行 · 破阵挑战'),
       badgeColor: turn === BLACK ? '#1e293b' : '#991b1b',
       footerHeadline: '扫码立破此局 · 与君一决高下',
       footerSub: '长按识别二维码，或使用游戏内「扫码识局」直接挑战',
       lastMove
-    });
+    }, isJieqi);
     document.getElementById('share-endgame-modal')?.classList.remove('hidden');
   },
 
   renderEndgamePoster(board, turn, shareUrl, customOpts = {}) {
+    const renderId = this._posterRenderId = (this._posterRenderId || 0) + 1;
     const img = document.getElementById('share-poster-img');
     const qr = document.getElementById('share-poster-qr');
     const W = 1080;
@@ -666,6 +727,25 @@ Object.assign(Xiangqi3DApp.prototype, {
           ctx.arc(0, 0, 5.5, 0, Math.PI * 2);
           ctx.fill();
           ctx.restore();
+          // Paint a translucent REAL face on the back only in the requested poster tier.
+          if (customOpts.hiddenFacePreview) {
+            const face = p.realChar || PIECE_CHARS[p.color]?.[p.realType];
+            if (face) {
+              ctx.save();
+              ctx.globalAlpha = 0.55;
+              const color = isRed ? '#861515' : '#fff0ba';
+              if (typeof drawCalligraphicGlyph === 'function') {
+                drawCalligraphicGlyph(ctx, face, x, y, 42, { fillStyle: color });
+              } else {
+                ctx.fillStyle = color;
+                ctx.font = 'bold 42px serif';
+                ctx.textAlign = 'center';
+                ctx.textBaseline = 'middle';
+                ctx.fillText(face, x, y);
+              }
+              ctx.restore();
+            }
+          }
         } else if (typeof drawCalligraphicGlyph === 'function') {
           if (isRed) {
             drawCalligraphicGlyph(ctx, ch, x, y, 44, {
@@ -737,6 +817,9 @@ Object.assign(Xiangqi3DApp.prototype, {
     ctx.fillText(this.currentSceneId === 'ancient_battlefield' ? '◆ 中国象棋 3D · 楚汉将台演武' : (this.currentSceneId === 'imperial_study' ? '◆ 中国象棋 3D · 瑶台揽月演武' : '◆ 中国象棋 3D · 翠竹石案演武'), cardX + 48, cardY + 166);
 
     const finalizePoster = (source) => {
+      if (renderId !== this._posterRenderId) return;
+      const qrNotice = document.getElementById('share-qr-notice');
+      qrNotice?.classList.toggle('hidden', Boolean(source));
       const qrBoxX = cardX + cardW - 198;
       const qrBoxY = cardY + 18;
       const qrBoxSize = 176;
@@ -804,6 +887,8 @@ Object.assign(Xiangqi3DApp.prototype, {
 
     if (!qrDrawnSync) {
       finalizePoster(null);
+      // A Jieqi URL includes the hidden deal. Never forward it to an external QR service.
+      if (this._jieqiPoster) return;
       const fallbackImg = new Image();
       fallbackImg.crossOrigin = 'anonymous';
       fallbackImg.onload = () => finalizePoster(fallbackImg);
@@ -1267,7 +1352,7 @@ Object.assign(Xiangqi3DApp.prototype, {
           return;
         }
         if (this.loadSharedReplayFromParam?.(replayData)) {
-          this.showCenterCallout('扫码成功 · 已进入复盘演示', RED);
+          this.showCenterCallout(replayData.startsWith('v3j.p.') ? '扫码成功 · 揭棋盘面已还原' : '扫码成功 · 已进入复盘演示', RED);
           return;
         }
       }

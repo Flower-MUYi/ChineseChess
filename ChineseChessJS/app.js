@@ -116,6 +116,13 @@ class Xiangqi3DApp {
     this.lastCheckmatePattern = null;
     this.lastWinnerColor = null;
     this.currentCamPreset = 'red';
+    this.lowPowerMode = this.getInitialLowPowerMode();
+    this._renderFrameId = null;
+    this._lastRenderAt = null;
+    this._lastAnimationTickAt = null;
+    this._renderElapsed = 0;
+    this._renderBoostUntil = 0;
+    this._boardPointerActive = false;
 
     this._raycaster = new THREE.Raycaster();
     this._mouseVec = new THREE.Vector2();
@@ -129,9 +136,7 @@ class Xiangqi3DApp {
     this.ensureVFXDOMTemplates?.();
     this.initAIWorker();
     this.initThree();
-    this.buildParkEnvironment();
-    this.buildBattlefieldEnvironment();
-    this.buildImperialStudyEnvironment();
+    this.ensureSceneEnvironment(this.currentSceneId);
     this.buildChessboard3D();
     this.buildInteractionMarkers();
     this.piecesGroup = new THREE.Group();
@@ -140,15 +145,19 @@ class Xiangqi3DApp {
     this.scene.add(this.checkmateVFXGroup);
     this.syncPiecesFromEngine();
     this.setupControlsAndEvents();
+    this.setupRenderQualityControl();
 
     this.initReplaySession?.(this.engine.board, this.engine.turn, 'standard');
     this.updateRestartButtonLabel();
     this.updateUI();
     this.checkURLParams();
 
-    this.clock = new THREE.Clock();
     this.animate = this.animate.bind(this);
-    requestAnimationFrame(this.animate);
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) this.pauseRenderLoop();
+      else this.scheduleRenderFrame();
+    });
+    this.scheduleRenderFrame();
   }
 
   createBlobAIWorker() {
@@ -224,7 +233,7 @@ class Xiangqi3DApp {
       }
     }
     try {
-      this.aiWorker = new Worker('ChineseChessJS/ai-worker.js?v=20261021');
+      this.aiWorker = new Worker('ChineseChessJS/ai-worker.js?v=20261207');
       this.bindAIWorkerEvents(this.aiWorker);
     } catch (_) {
       const blobWorker = this.createBlobAIWorker();
@@ -304,6 +313,13 @@ class Xiangqi3DApp {
     return this.sceneRegistry.find(s => s.id === this.currentSceneId) || this.sceneRegistry[0];
   }
 
+  ensureSceneEnvironment(sceneId) {
+    // 建好的场景组就是缓存。初次进入仅构建当前场景，切回时保留原有对象。
+    if (sceneId === 'bamboo_park' && !this.parkGroup) this.buildParkEnvironment();
+    if (sceneId === 'ancient_battlefield' && !this.battlefieldGroup) this.buildBattlefieldEnvironment();
+    if (sceneId === 'imperial_study' && !this.studyGroup) this.buildImperialStudyEnvironment();
+  }
+
   requestAIMove(color, difficulty, callback) {
     const historyMoves = this.engine.history.map(h => h.move);
     const forbiddenMoves = this.engine.getForbiddenRepetitionMoves(color);
@@ -380,7 +396,7 @@ class Xiangqi3DApp {
 
   requestRedGrandmasterMove() {
     const side = this.engine.turn;
-    if (this.isBusy || (this.gameOver && !this.replayMode) || this.onlineRole || this.replayTrialCheckmated) return;
+    if (this.isBusy || this.endgameEditor || (this.gameOver && !this.replayMode) || this.onlineRole || this.replayTrialCheckmated) return;
     if (!this.replayMode && this.gameMode !== 'pvp' && side !== RED) return;
     if (this.replayMode) {
       this.stopReplayAutoPlay?.();
@@ -477,8 +493,67 @@ class Xiangqi3DApp {
     if (!animate) {
       this.camSpherical.radius = this.desiredSpherical.radius;
     }
+    this.applyRenderQuality();
     this.renderer.setSize(w, h);
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    this.boostRenderActivity();
+  }
+
+  getInitialLowPowerMode() {
+    try {
+      const preference = localStorage.getItem('xiangqi-3d-render-mode');
+      if (preference === 'low-power' || preference === 'quality') return preference === 'low-power';
+    } catch (_) { /* 浏览器可能禁用了本地存储。 */ }
+    return window.matchMedia?.('(hover: none) and (pointer: coarse)').matches || false;
+  }
+
+  setLowPowerMode(enabled) {
+    this.lowPowerMode = enabled;
+    try {
+      localStorage.setItem('xiangqi-3d-render-mode', enabled ? 'low-power' : 'quality');
+    } catch (_) { /* 本次切换仍然生效。 */ }
+    this.applyRenderQuality();
+    this.updateRenderQualityControl();
+    this.boostRenderActivity();
+  }
+
+  applyRenderQuality() {
+    const pixelRatio = Math.min(window.devicePixelRatio || 1, this.lowPowerMode ? 1.25 : 2);
+    if (this.renderer.getPixelRatio() !== pixelRatio) this.renderer.setPixelRatio(pixelRatio);
+    const shadow = this.sunLight.shadow;
+    const mapSize = Math.min(this.lowPowerMode ? 1024 : 2048, this.renderer.capabilities?.maxTextureSize || 2048);
+    if (shadow.mapSize.x !== mapSize || shadow.mapSize.y !== mapSize) {
+      shadow.mapSize.set(mapSize, mapSize);
+      // Three.js r128 不会自动替换已有的阴影缓冲区。
+      shadow.map?.dispose();
+      shadow.map = null;
+      shadow.needsUpdate = true;
+    }
+  }
+
+  setupRenderQualityControl() {
+    const sceneOptions = document.getElementById('scene-options-list');
+    if (!sceneOptions) return;
+    const button = document.createElement('button');
+    button.id = 'btn-render-quality';
+    button.type = 'button';
+    button.className = 'md-btn serif-cn render-quality-button';
+    button.setAttribute('aria-label', '省电模式');
+    const label = document.createElement('span');
+    label.textContent = '省电模式';
+    this.renderQualityStatus = document.createElement('span');
+    this.renderQualityStatus.setAttribute('aria-hidden', 'true');
+    button.append(label, this.renderQualityStatus);
+    button.addEventListener('click', () => this.setLowPowerMode(!this.lowPowerMode));
+    sceneOptions.after(button);
+    this.renderQualityButton = button;
+    this.updateRenderQualityControl();
+  }
+
+  updateRenderQualityControl() {
+    if (!this.renderQualityButton) return;
+    this.renderQualityButton.setAttribute('aria-pressed', String(this.lowPowerMode));
+    this.renderQualityButton.title = this.lowPowerMode ? '切换到精美画质' : '降低画质与静置帧率';
+    this.renderQualityStatus.textContent = this.lowPowerMode ? '已开启' : '已关闭';
   }
 
   initThree() {
@@ -495,8 +570,6 @@ class Xiangqi3DApp {
     } catch (_) {
       this.renderer = new THREE.WebGLRenderer({ antialias: false });
     }
-    this.renderer.setSize(w, h);
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.outputEncoding = THREE.sRGBEncoding;
@@ -514,8 +587,6 @@ class Xiangqi3DApp {
     this.sunLight = new THREE.DirectionalLight(0xfff8eb, 0.86);
     this.sunLight.position.set(12, 22, 14);
     this.sunLight.castShadow = true;
-    this.sunLight.shadow.mapSize.width = 2048;
-    this.sunLight.shadow.mapSize.height = 2048;
     this.sunLight.shadow.camera.near = 2;
     this.sunLight.shadow.camera.far = 55;
     const d = 16;
@@ -878,6 +949,8 @@ class Xiangqi3DApp {
     dom.addEventListener('pointerdown', e => {
       this.sfx.init();
       activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      this._boardPointerActive = true;
+      this.boostRenderActivity();
       if (activePointers.size === 1) {
         primaryDownPos = { x: e.clientX, y: e.clientY };
         primaryDownTime = performance.now();
@@ -916,6 +989,8 @@ class Xiangqi3DApp {
     const onPointerEnd = e => {
       if (!activePointers.has(e.pointerId)) return;
       activePointers.delete(e.pointerId);
+      this._boardPointerActive = activePointers.size > 0;
+      this.boostRenderActivity();
       if (activePointers.size < 2) lastPinchDist = 0;
       if (activePointers.size === 0 && !hadMultiTouch && e.type === 'pointerup') {
         if (maxMoveDistance < (e.pointerType === 'touch' ? 14 : 6) && performance.now() - primaryDownTime < 550) {
@@ -926,9 +1001,19 @@ class Xiangqi3DApp {
 
     window.addEventListener('pointerup', onPointerEnd);
     window.addEventListener('pointercancel', onPointerEnd);
+    const clearPointers = () => {
+      activePointers.clear();
+      lastPinchDist = 0;
+      this._boardPointerActive = false;
+    };
+    window.addEventListener('blur', clearPointers);
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) clearPointers();
+    });
     dom.addEventListener('wheel', e => {
       e.preventDefault();
       this.desiredSpherical.radius = THREE.MathUtils.clamp(this.desiredSpherical.radius + e.deltaY * 0.012, 9.5, 32.0);
+      this.boostRenderActivity();
     }, { passive: false });
 
     window.addEventListener('resize', () => {
@@ -937,10 +1022,51 @@ class Xiangqi3DApp {
     });
   }
 
-  animate() {
-    requestAnimationFrame(this.animate);
-    const dt = Math.min(this.clock.getDelta(), 0.1);
-    const elapsed = this.clock.getElapsedTime();
+  boostRenderActivity() {
+    this._renderBoostUntil = performance.now() + 300;
+  }
+
+  scheduleRenderFrame() {
+    if (!document.hidden && this._renderFrameId === null) {
+      this._renderFrameId = requestAnimationFrame(this.animate);
+    }
+  }
+
+  pauseRenderLoop() {
+    if (this._renderFrameId !== null) cancelAnimationFrame(this._renderFrameId);
+    this._renderFrameId = null;
+    this._lastRenderAt = null;
+    this._lastAnimationTickAt = null;
+  }
+
+  renderIsActive(timestamp) {
+    const from = this.camSpherical;
+    const to = this.desiredSpherical;
+    return timestamp < this._renderBoostUntil || this._boardPointerActive ||
+      this.activeAnimations.length > 0 || this.shatterParticles.length > 0 ||
+      this.impactWaves.length > 0 || this.illegalWarningRings.length > 0 ||
+      this.checkmateVFXAnimations.length > 0 || this.vfxAtmosphereTimer > 0 ||
+      this.cameraShake > 0.005 || Math.abs(from.radius - to.radius) > 0.02 ||
+      Math.abs(from.phi - to.phi) > 0.004 || Math.abs(from.theta - to.theta) > 0.004;
+  }
+
+  animate(timestamp) {
+    this._renderFrameId = null;
+    if (document.hidden) return;
+    this.scheduleRenderFrame();
+
+    const frameDelta = this._lastRenderAt === null ? 0 : timestamp - this._lastRenderAt;
+    const tickDelta = this._lastAnimationTickAt === null ? 0 : timestamp - this._lastAnimationTickAt;
+    this._lastAnimationTickAt = timestamp;
+    // 省电时只降低闲置帧的频率；镜头、行棋、提示与特效仍随屏幕刷新。
+    const lowPowerActive = this.lowPowerMode && this.renderIsActive(timestamp);
+    const idleFrameInterval = 1000 / 20 - 1; // 为屏幕刷新留下 1 ms 的误差余量。
+    if (this.lowPowerMode && this._lastRenderAt !== null && frameDelta < idleFrameInterval && !lowPowerActive) return;
+    this._lastRenderAt = timestamp;
+    // 新动作不应在第一帧就补算前面跳过的空闲时间。
+    const dt = Math.min((lowPowerActive ? tickDelta : frameDelta) / 1000, 0.1);
+    this._renderElapsed += frameDelta / 1000;
+    const elapsed = this._renderElapsed;
 
     const camLerp = this.vfxAtmosphereTimer > 0 ? 0.25 : 0.1;
     this.camSpherical.radius = THREE.MathUtils.lerp(this.camSpherical.radius, this.desiredSpherical.radius, camLerp);
@@ -1402,7 +1528,7 @@ class Xiangqi3DApp {
       if (this.replayMode) {
         btnHint.disabled = this.isBusy || Boolean(this.replayTrialCheckmated) || Boolean(this.onlineRole);
       } else {
-        btnHint.disabled = this.isBusy || this.gameOver || (this.gameMode !== 'pvp' && this.engine.turn !== RED) || Boolean(this.onlineRole);
+        btnHint.disabled = this.isBusy || this.endgameEditor || this.gameOver || (this.gameMode !== 'pvp' && this.engine.turn !== RED) || Boolean(this.onlineRole);
       }
     }
     if (btnDraw) {
@@ -1518,7 +1644,7 @@ class Xiangqi3DApp {
   }
 
   setGameMode(mode) {
-    if (this.isBusy || (this.onlineRole && mode !== 'pvp')) return;
+    if (this.isBusy || this.endgameEditor || (this.onlineRole && mode !== 'pvp')) return;
     this.gameMode = mode;
     this.updatePiecesOrientation();
     ['pvp', 'easy', 'hard', 'inferno'].forEach(m => {
@@ -1618,6 +1744,7 @@ class Xiangqi3DApp {
   }
 
   handleRestartButton() {
+    if (this.endgameEditor) this.exitEndgameEditor(false);
     if (this.replayMode) {
       this.exitReplayMode(true);
     }
@@ -1705,6 +1832,7 @@ class Xiangqi3DApp {
   }
 
   selectChessVariant(variantId) {
+    if (this.endgameEditor) this.exitEndgameEditor(false);
     if (this.onlineRole && this.conn?.open) {
       this.showCenterCallout('联机中不可切换棋制', this.onlineRole);
       return;
@@ -1781,6 +1909,7 @@ class Xiangqi3DApp {
   switchScene(sceneId) {
     const sc = this.sceneRegistry.find(s => s.id === sceneId) || this.sceneRegistry[0];
     this.currentSceneId = sc.id;
+    this.ensureSceneEnvironment(sc.id);
     const isPark = sc.id === 'bamboo_park';
     const isBattlefield = sc.id === 'ancient_battlefield';
     const isStudy = sc.id === 'imperial_study';
@@ -1830,6 +1959,7 @@ class Xiangqi3DApp {
 
     this.toggleSceneModal(false);
     this.showCenterCallout(`已切换至【${sc.name}】`, RED, '雅集换景');
+    this.boostRenderActivity();
   }
 
   restartStandardGame(isRemote = false) {

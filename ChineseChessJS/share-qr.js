@@ -30,6 +30,46 @@ function decodeMovesFromBase64Url(b64Url) {
   return moves;
 }
 
+// v3j stores the actual deal, not a FEN (which only describes visible faces).
+// Each occupied square uses three bytes: square, colour/hidden/position/real type,
+// and origin square. Move coordinates then reproduce reveals, captures and undo.
+const JIEQI_SHARE_TYPES = 'krnbacp';
+
+function encodeJieqiBoard(board) {
+  let bytes = '';
+  for (let r = 0; r < 10; r++) for (let c = 0; c < 9; c++) {
+    const p = board[r][c];
+    if (!p) continue;
+    const pos = JIEQI_SHARE_TYPES.indexOf(p.posType || p.type);
+    const real = JIEQI_SHARE_TYPES.indexOf(p.realType || p.type);
+    if (pos < 0 || real < 0) throw new Error('未知棋子');
+    const flags = (p.color === BLACK ? 128 : 0) | (p.isHidden ? 64 : 0) | (pos << 3) | real;
+    bytes += String.fromCharCode(r * 9 + c, flags, (p.originR ?? r) * 9 + (p.originC ?? c));
+  }
+  return btoa(bytes).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+function decodeJieqiBoard(text, engine) {
+  if (!/^(?:[\w-]{4}){2,90}$/.test(text)) throw new Error('盘面格式错误');
+  const bytes = atob(text.replace(/-/g, '+').replace(/_/g, '/'));
+  const board = Array.from({ length: 10 }, () => Array(9).fill(null));
+  const kings = { [RED]: 0, [BLACK]: 0 };
+  for (let i = 0; i < bytes.length; i += 3) {
+    const sq = bytes.charCodeAt(i), flags = bytes.charCodeAt(i + 1), origin = bytes.charCodeAt(i + 2);
+    const r = Math.floor(sq / 9), c = sq % 9;
+    const color = flags & 128 ? BLACK : RED, isHidden = Boolean(flags & 64);
+    const posType = JIEQI_SHARE_TYPES[(flags >> 3) & 7], realType = JIEQI_SHARE_TYPES[flags & 7];
+    if (sq >= 90 || origin >= 90 || board[r][c] || !posType || !realType || (isHidden && realType === 'k')) throw new Error('无效棋子');
+    const type = isHidden ? posType : realType;
+    if (realType === 'k') kings[color]++;
+    board[r][c] = { id: engine.allocPieceId(), color, isHidden, posType, realType, type,
+      char: PIECE_CHARS[color][type], realChar: PIECE_CHARS[color][realType],
+      originR: Math.floor(origin / 9), originC: origin % 9 };
+  }
+  if (kings[RED] !== 1 || kings[BLACK] !== 1) throw new Error('将帅不完整');
+  return board;
+}
+
 Object.assign(Xiangqi3DApp.prototype, {
 
   cloneBoardMatrix(board = this.engine.board) {
@@ -503,7 +543,7 @@ Object.assign(Xiangqi3DApp.prototype, {
         const isCapture = Boolean(targetPiece);
         const movePieceType = movingPiece.isHidden ? (movingPiece.posType || movingPiece.type) : movingPiece.type;
 
-        this.setLastMoveMarkers?.({ r: m.fr, c: m.fc }, { r: m.tr, c: m.tc });
+        this.setLastMoveMarkers?.(m.fr, m.fc, m.tr, m.tc);
         this.spawnMoveTrailRibbon?.(startPos, endPos, movePieceType, movingPiece.color, isCapture);
 
         const moveDx = endPos.x - startPos.x;
@@ -579,7 +619,7 @@ Object.assign(Xiangqi3DApp.prototype, {
     this.syncPiecesFromEngine();
 
     if (snap.move) {
-      this.setLastMoveMarkers?.({ r: snap.move.fr, c: snap.move.fc }, { r: snap.move.tr, c: snap.move.tc });
+      this.setLastMoveMarkers?.(snap.move.fr, snap.move.fc, snap.move.tr, snap.move.tc);
     } else {
       this.setLastMoveMarkers?.(null, null);
     }
@@ -732,6 +772,97 @@ Object.assign(Xiangqi3DApp.prototype, {
     if (this.replayMode) this.updateReplayPanelUI();
   },
 
+  encodeJieqiShare(kind, board, turn) {
+    const replay = kind === 'replay';
+    const step = replay ? this.replayMoves.length
+      : this.replayMode ? this.replayStepIndex : this.engine.history.length;
+    const snap = this.replaySnapshots?.[step];
+    // An editor draft or imported standalone position has no matching history.
+    const matches = !this.endgameEditor && snap?.variantMode === 'jieqi' &&
+      snap.turn === turn && encodeJieqiBoard(snap.board) === encodeJieqiBoard(board);
+    const start = matches ? this.replaySnapshots[0] : { board, turn };
+    const moves = matches ? this.replayMoves.slice(0, step) : [];
+    const outcome = matches && step === this.replayMoves.length ? this.replayOutcome?.winnerColor : null;
+    const w = outcome === BLACK ? 'b' : outcome === RED ? 'r' : outcome === 'draw' ? 'd' : 'n';
+    return ['v3j', replay ? 'r' : 'p', w, start.turn, encodeJieqiBoard(start.board), encodeMovesToBase64Url(moves)].join('.');
+  },
+
+  loadJieqiShare(encoded) {
+    const parts = encoded.split('.');
+    const [version, view, result, turn, pieces, movesText] = parts;
+    if (parts.length !== 6 || version !== 'v3j' || !['p', 'r'].includes(view) ||
+        !['n', 'r', 'b', 'd'].includes(result) || ![RED, BLACK].includes(turn) ||
+        !/^[\w-]*$/.test(movesText) || movesText.length > 4096) return false;
+
+    // Validate and build the timeline off-screen. A bad link never partly replaces a live game.
+    const stage = Object.create(this);
+    stage.engine = new XiangqiEngine();
+    stage.replayMode = false;
+    stage.engine.variantMode = 'jieqi';
+    stage.engine.board = decodeJieqiBoard(pieces, stage.engine);
+    stage.engine.turn = turn;
+    stage.engine.clearCapturesAndHistory();
+    stage.initReplaySession(stage.engine.board, turn, 'jieqi');
+    const moves = decodeMovesFromBase64Url(movesText);
+    if (encodeMovesToBase64Url(moves) !== movesText || (view === 'r' && !moves.length)) return false;
+    for (const move of moves) {
+      const piece = stage.engine.board[move.fr]?.[move.fc];
+      if (!piece || piece.color !== stage.engine.turn ||
+          !stage.engine.getLegalMoves(move.fr, move.fc).some(m => m.tr === move.tr && m.tc === move.tc)) return false;
+      const notation = stage.formatChineseMoveNotation(move);
+      const mover = stage.engine.turn;
+      const { actionTag } = stage.engine.makeMove(move);
+      stage.recordReplayStep(move, notation, mover, actionTag);
+    }
+    if (result !== 'n') {
+      stage.recordReplayOutcome(result === 'd' ? 'draw' : result, result === 'd' ? '双方和局' : result === 'b' ? '黑方获胜' : '红方获胜');
+    }
+
+    const initial = stage.replaySnapshots[0];
+    if (this.endgameEditor) this.exitEndgameEditor(false);
+    if (this.replayMode) this.exitReplayMode(false);
+    this.aiCallback = null;
+    this.isBusy = false;
+    this.engine = stage.engine;
+    this.variantMode = 'jieqi';
+    this.customEndgameSnapshot = null;
+    this.editorFirstTurn = initial.turn;
+    this.replayMode = false;
+    this.initReplaySession(initial.board, initial.turn, 'jieqi');
+    this.replayMoves = stage.replayMoves;
+    this.replaySnapshots = stage.replaySnapshots;
+    this.replayOutcome = stage.replayOutcome;
+    this.gameOver = Boolean(this.replayOutcome);
+    this.endgameReasonText = this.replayOutcome?.title || null;
+    this.selectedSquare = null;
+    this.clearLegalMoveIndicators();
+    this.clearCheckmateHighlights();
+    this.clearCheckmateVFX();
+    const last = moves[moves.length - 1];
+    this.setLastMoveMarkers?.(last?.fr, last?.fc, last?.tr, last?.tc);
+    this.syncPiecesFromEngine();
+    this.resetTelemetryUI?.();
+    this.updateRestartButtonLabel();
+    if (view === 'r') this.openReplayPanel();
+    else this.setGameMode('pvp'); // Let the recipient inspect/play, not auto-move an imported black turn.
+    return true;
+  },
+
+  showSharePoster(board, turn, url, options, isJieqi) {
+    const controls = document.getElementById('jieqi-poster-options');
+    controls?.classList.toggle('hidden', !isJieqi);
+    const select = document.getElementById('jieqi-poster-tier');
+    if (select) select.value = 'hidden';
+    this._jieqiPoster = isJieqi ? { board: this.cloneBoardMatrix(board), turn, url, options } : null;
+    this.renderEndgamePoster(board, turn, url, { ...options, hiddenFacePreview: false });
+  },
+
+  setJieqiPosterTier(value) {
+    if (!this._jieqiPoster) return;
+    const { board, turn, url, options } = this._jieqiPoster;
+    this.renderEndgamePoster(board, turn, url, { ...options, hiddenFacePreview: value === 'ghost' });
+  },
+
   shareReplay() {
     if (!this.replaySnapshots || this.replaySnapshots.length <= 1) {
       this.showCenterCallout('尚无复盘记录可分享', RED);
@@ -745,9 +876,10 @@ Object.assign(Xiangqi3DApp.prototype, {
     const finalTurn = finalSnap.turn || (this.parseFENToBoard(finalSnap.fen)?.turn || this.engine.turn);
 
     const b64Moves = encodeMovesToBase64Url(this.replayMoves);
-    const isStandard = this.replayInitialFEN === STANDARD_START_FEN && this.engine.variantMode !== 'jieqi';
-    const wCode = this.replayOutcome?.winnerColor === BLACK ? 'b' : (this.replayOutcome?.winnerColor === 'draw' ? 'd' : 'r');
-    const encodedReplay = isStandard
+    const isJieqi = finalSnap.variantMode === 'jieqi';
+    const isStandard = this.replayInitialFEN === STANDARD_START_FEN;
+    const wCode = !this.replayOutcome ? 'n' : this.replayOutcome.winnerColor === BLACK ? 'b' : (this.replayOutcome?.winnerColor === 'draw' ? 'd' : 'r');
+    const encodedReplay = isJieqi ? this.encodeJieqiShare('replay', finalBoard, finalTurn) : isStandard
       ? `v2.${wCode}.${b64Moves}`
       : `v2e.${wCode}.${encodeURIComponent(this.replayInitialFEN)}.${b64Moves}`;
 
@@ -759,32 +891,33 @@ Object.assign(Xiangqi3DApp.prototype, {
     this.currentShareUrl = url.toString();
     this.currentShareKind = 'replay';
 
-    const outcomeTitle = this.replayOutcome?.title || `共 ${this.replayMoves.length} 步终局`;
+    const outcomeTitle = this.replayOutcome?.title || '对局进行中';
     const modalTitle = document.getElementById('share-modal-title');
     const modalSub = document.getElementById('share-modal-subtitle');
     const modalBadge = document.getElementById('share-modal-badge');
-    if (modalTitle) modalTitle.textContent = '棋局复盘 · 终局分享';
-    if (modalSub) modalSub.textContent = '海报展示最终棋盘 · 扫码或点链接可回看完整复盘';
+    if (modalTitle) modalTitle.textContent = (isJieqi ? '揭棋复盘' : '棋局复盘') + ' · 分享';
+    if (modalSub) modalSub.textContent = '海报展示最新盘面 · 扫码或点链接可回看完整复盘';
     if (modalBadge) modalBadge.textContent = '谱';
 
     const totalPlies = this.replayMoves.length;
     const badgeLabel = `● ${outcomeTitle} · 共 ${totalPlies} 步`;
     const badgeColor = this.replayOutcome?.winnerColor === BLACK ? '#1e293b' : '#991b1b';
 
-    this.renderEndgamePoster(finalBoard, finalTurn, this.currentShareUrl, {
-      posterTitle: '中国象棋 · 棋局复盘',
+    this.showSharePoster(finalBoard, finalTurn, this.currentShareUrl, {
+      posterTitle: isJieqi ? '中国揭棋 · 棋局复盘' : '中国象棋 · 棋局复盘',
       badgeText: badgeLabel,
       badgeColor,
       footerHeadline: '扫码回看全局复盘 · 步步精妙',
       footerSub: '长按识别二维码，或使用游戏内「扫码识局」演示每一步棋',
       lastMove: finalSnap.move || null
-    });
+    }, isJieqi);
 
     document.getElementById('share-endgame-modal')?.classList.remove('hidden');
   },
 
   loadSharedReplayFromParam(encodedReplay) {
     try {
+      if (encodedReplay.startsWith('v3j.')) return this.loadJieqiShare(encodedReplay);
       let initFen = STANDARD_START_FEN;
       let movesList = [];
       let winnerColor = RED;
@@ -802,7 +935,7 @@ Object.assign(Xiangqi3DApp.prototype, {
           initFen = STANDARD_START_FEN;
           movesList = decodeMovesFromBase64Url(parts[2] || '');
         }
-        outcomeTitle = winnerColor === 'draw' ? '双方和局' : (winnerColor === BLACK ? '黑方获胜' : '红方获胜');
+        outcomeTitle = wCode === 'n' ? '' : winnerColor === 'draw' ? '双方和局' : (winnerColor === BLACK ? '黑方获胜' : '红方获胜');
       } else {
         const jsonStr = decodeURIComponent(atob(encodedReplay));
         const data = JSON.parse(jsonStr);
@@ -822,7 +955,7 @@ Object.assign(Xiangqi3DApp.prototype, {
       }
 
       const isCustom = initFen !== STANDARD_START_FEN;
-      if (!this.loadBoardFromFEN(initFen, { isCustomEndgame: isCustom })) return false;
+      if (!this.loadBoardFromFEN(initFen, { isCustomEndgame: isCustom, variantMode: 'xiangqi' })) return false;
 
       this.initReplaySession(this.engine.board, this.engine.turn, isCustom ? 'endgame' : 'standard');
 

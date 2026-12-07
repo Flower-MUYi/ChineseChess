@@ -19,7 +19,7 @@
   <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Rounded:opsz,wght,FILL,GRAD@24,500,1,0"
     rel="stylesheet" />
   <link rel="stylesheet" href="ChineseChessCSS/fonts.css" />
-  <link rel="stylesheet" href="ChineseChessCSS/style.css" />
+  <link rel="stylesheet" href="ChineseChessCSS/style.css?v=20261207" />
   <link rel="stylesheet" href="ChineseChessCSS/animations.css" />
 </head>
 
@@ -576,11 +576,20 @@
         </div>
         <button onclick="document.getElementById('share-endgame-modal').classList.add('hidden')" aria-label="关闭" class="md-btn w-7 h-7 rounded-full bg-slate-200/80 text-slate-700 flex items-center justify-center font-bold">×</button>
       </div>
+      <label id="jieqi-poster-options" class="hidden block rounded-xl bg-amber-50 p-2 text-xs text-slate-800">
+        海报暗子
+        <select id="jieqi-poster-tier" class="rounded border border-amber-300 px-2 py-1" onchange="window.gameApp.setJieqiPosterTier(this.value)">
+          <option value="ghost">1 · 半透明显示真身</option>
+          <option value="hidden" selected>2 · 完全隐藏真身</option>
+        </select>
+        <span class="block mt-1 text-slate-600">仅影响海报。扫码或打开链接后，未翻开的棋子仍是暗子。</span>
+      </label>
       <div class="relative mx-auto flex justify-center rounded-2xl bg-slate-900/5 p-2 border border-amber-900/10 shadow-inner">
         <img id="share-poster-img" alt="中国象棋分享海报" class="block max-h-[52vh] w-auto max-w-full rounded-xl shadow-lg border border-amber-300/60 object-contain" />
         <div id="share-poster-qr" class="hidden" aria-hidden="true"></div>
       </div>
 
+      <p id="share-qr-notice" role="status" class="hidden text-xs text-amber-900">此海报未生成二维码，请用下方「复制链接」分享完整棋局。</p>
       <div class="grid grid-cols-3 gap-2 pt-0.5">
         <button onclick="window.gameApp.shareEndgamePosterNative()" class="md-btn serif-cn rounded-xl bg-gradient-to-r from-red-700 to-amber-600 px-2 py-2.5 text-xs font-extrabold text-white shadow-md flex items-center justify-center gap-1">
           <span class="material-symbols-rounded text-[16px]">ios_share</span><span>分享图片</span>
@@ -939,15 +948,15 @@
   <script src="ChineseChessJS/sound.js"></script>
   <script src="ChineseChessJS/engine.js"></script>
   <script src="ChineseChessJS/classifier.js"></script>
-  <script src="ChineseChessJS/ai-worker.js"></script>
+  <script src="ChineseChessJS/ai-worker.js?v=20261207"></script>
   <script src="ChineseChessJS/textures.js"></script>
-  <script src="ChineseChessJS/app.js"></script>
+  <script src="ChineseChessJS/app.js?v=20261207"></script>
   <script src="ChineseChessJS/scenes3d.js"></script>
   <script src="ChineseChessJS/vfx-models.js"></script>
   <script src="ChineseChessJS/vfx-animations.js"></script>
   <script src="ChineseChessJS/vfx-core.js"></script>
   <script src="ChineseChessJS/online.js"></script>
-  <script src="ChineseChessJS/share-qr.js"></script>
-  <script src="ChineseChessJS/replay.js"></script>
+  <script src="ChineseChessJS/share-qr.js?v=20261207"></script>
+  <script src="ChineseChessJS/replay.js?v=20261207"></script>
 </body>
 </html>
