@@ -43,8 +43,9 @@ function setup() {
   return { app, timers, play, window: context.window };
 }
 
-test('new game cancels both a displayed hint and a delayed frame already dispatched', () => {
-  const { app, timers, play } = setup();
+test('confirmed new game cancels both a displayed hint and a delayed frame already dispatched', () => {
+  const { app, timers, play, window } = setup();
+  window.confirm = () => true;
   play(6, 0, 5, 0);
   play(3, 0, 4, 0);
   const hint = app.engine.getLegalMoves(5, 0).find(m => m.tr === 4);

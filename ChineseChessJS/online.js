@@ -408,10 +408,8 @@ Object.assign(Xiangqi3DApp.prototype, {
     const willShow = typeof force === 'boolean' ? force : modal.classList.contains('hidden');
     modal.classList.toggle('hidden', !willShow);
     if (willShow) {
-      document.getElementById('more-tools-menu')?.classList.add('hidden');
-      document.getElementById('custom-endgame-panel')?.classList.add('hidden');
+      this.toggleMoreMenu(false);
       document.getElementById('vfx-drawer')?.classList.add('hidden');
-      document.getElementById('replay-panel')?.classList.add('hidden');
     }
   },
 
@@ -461,14 +459,53 @@ Object.assign(Xiangqi3DApp.prototype, {
     const dot = document.getElementById('online-status-dot');
     if (dot) dot.className = `w-2 h-2 rounded-full ${connected ? 'bg-emerald-500 animate-ping' : 'bg-amber-500'}`;
     const label = document.getElementById('online-btn-label');
-    if (label) label.textContent = connected ? '联机中' : '联机';
-    document.getElementById('btn-disconnect-p2p')?.classList.toggle('hidden', !this.peer && !this.conn);
+    if (label) label.textContent = connected ? '联机中' : this.onlineRole ? '房间' : '联机';
+    const hasRoom = Boolean(this.onlineRole || this.peer || this.conn);
+    const codeButton = document.getElementById('my-room-code');
+    if (codeButton) codeButton.disabled = !this.roomCode;
+    document.getElementById('btn-disconnect-p2p')?.classList.toggle('hidden', !hasRoom);
+    for (const id of ['btn-create-room', 'btn-join-room']) {
+      const button = document.getElementById(id);
+      if (!button) continue;
+      button.disabled = hasRoom;
+      button.title = hasRoom ? '请先退出当前房间' : '';
+    }
 
     const inRoom = this.isOnlineInRoom();
     document.getElementById('btn-offer-draw')?.classList.toggle('hidden', !inRoom);
     document.getElementById('btn-resign')?.classList.toggle('hidden', !inRoom);
 
     this.updateRestartButtonLabel();
+  },
+
+  requestCreateOnlineRoom() {
+    if (!this.canEnterRoom()) return;
+    // Hosting keeps the live position, unlike joining a remote board.
+    if (this.endgameEditor || this.replayMode) {
+      this.confirmMatchChange('用原对局创建房间？',
+        '将退出当前工坊或复盘，用原来的对局创建房间。', '创建房间',
+        () => { if (this.canEnterRoom()) this.createOnlineRoom(); });
+    } else this.createOnlineRoom();
+  },
+
+  canEnterRoom() {
+    if (this.onlineRole || this.peer || this.conn) {
+      this.showCenterCallout('请先退出当前房间', this.onlineRole || RED, '联机房间');
+      return false;
+    }
+    if (!this.canChangeLocalMatch()) return false;
+    if (typeof Peer === 'undefined') {
+      this.updateOnlineStatusUI('联机组件未加载，请刷新后重试', false);
+      return false;
+    }
+    return true;
+  },
+
+  requestLeaveOnlineRoom() {
+    if (!this.onlineRole && !this.peer && !this.conn) return;
+    const token = this._onlineSessionToken;
+    this.confirmMatchChange('退出联机房间？', '与好友的连接将断开。当前棋盘保留，返回本地双人对局。',
+      '退出房间', () => { if (token === this._onlineSessionToken) this.disconnectOnline(); });
   },
 
   async createOnlineRoom() {
@@ -529,17 +566,35 @@ Object.assign(Xiangqi3DApp.prototype, {
         this.updateOnlineStatusUI(messages[err?.type] || `创建房间失败：${err?.type || '未知错误'}`, false);
       });
     } catch (err) {
+      if (this._onlineSessionToken !== sessionToken) return;
       this.updateOnlineStatusUI('创建房间失败，请刷新页面后重试', false);
     }
   },
 
   joinOnlineRoomFromInput() {
-    const code = (document.getElementById('join-room-input')?.value || '').trim().toUpperCase();
-    if (code) this.joinOnlineRoom(code);
+    return this.requestJoinOnlineRoom(document.getElementById('join-room-input')?.value);
+  },
+
+  requestJoinOnlineRoom(raw) {
+    const code = String(raw || '').trim().toUpperCase();
+    if (!/^[A-Z0-9]{6}$/.test(code)) {
+      this.showCenterCallout('请输入 6 位字母或数字房间号', RED, '加入房间');
+      document.getElementById('join-room-input')?.focus();
+      return;
+    }
+    if (!this.canEnterRoom()) return;
+    const join = () => { if (this.canEnterRoom()) this.joinOnlineRoom(code); };
+    if (this.hasMatchToReplace()) this.confirmMatchChange('加入房间 ' + code + '？', '连接成功后会载入房主的棋局，替换当前棋局和棋谱。', '加入房间', join);
+    else join();
   },
 
   async joinOnlineRoom(code) {
-    if (typeof Peer === 'undefined') return;
+    if (typeof Peer === 'undefined') {
+      if (!this.conn && !this.peer) this.onlineRole = null;
+      this.updateOnlineStatusUI('联机组件未加载，请刷新后重试', false);
+      this.updateUI(this.engine.isInCheck(this.engine.turn));
+      return;
+    }
     this.disconnectOnline(true);
     const sessionToken = (this._onlineSessionToken = (this._onlineSessionToken || 0) + 1);
     this.roomCode = code;
@@ -581,6 +636,7 @@ Object.assign(Xiangqi3DApp.prototype, {
         this.updateOnlineStatusUI(messages[err?.type] || `加入房间失败：${err?.type || '未知错误'}`, false);
       });
     } catch (err) {
+      if (this._onlineSessionToken !== sessionToken) return;
       this.updateOnlineStatusUI('加入房间失败，请检查房间号并重试', false);
     }
   },
@@ -746,6 +802,10 @@ Object.assign(Xiangqi3DApp.prototype, {
     this.isRoomHost = false;
     this.isOnlineConnected = false;
     this.roomCode = null;
+    this.inviteLink = null;
+    const roomCode = document.getElementById('my-room-code');
+    if (roomCode) roomCode.textContent = '------';
+    document.getElementById('invite-qr-section')?.classList.add('hidden');
     this.clearOnlineRequests();
     document.getElementById('btn-offer-draw')?.classList.add('hidden');
     document.getElementById('btn-resign')?.classList.add('hidden');

@@ -1666,19 +1666,22 @@ class Xiangqi3DApp {
 
     const isOnline = Boolean(this.onlineRole && (this.isOnlineConnected || this.conn?.open));
     ['mode-pvp', 'mode-easy', 'mode-hard', 'mode-inferno'].forEach(id => {
-      document.getElementById(id)?.toggleAttribute('disabled', Boolean(this.onlineRole));
+      const btn = document.getElementById(id);
+      if (!btn) return;
+      btn.toggleAttribute('disabled', Boolean(this.onlineRole || this.endgameEditor || this._savedCamBeforeVFX));
+      btn.setAttribute('aria-pressed', String(id === 'mode-' + this.gameMode));
     });
 
     btnDraw?.classList.toggle('hidden', !isOnline);
     btnResign?.classList.toggle('hidden', !isOnline);
 
-    ['btn-endgame-editor', 'btn-vfx-panel', 'btn-standard-new-game'].forEach(id => {
+    ['btn-endgame-editor', 'btn-vfx-panel', 'btn-standard-new-game', 'variant-mode-badge'].forEach(id => {
       const el = document.getElementById(id);
       if (el) {
         el.disabled = Boolean(this.onlineRole);
         el.classList.toggle('opacity-45', Boolean(this.onlineRole));
         el.classList.toggle('cursor-not-allowed', Boolean(this.onlineRole));
-        el.title = this.onlineRole ? '联机中不可使用' : '';
+        el.title = this.onlineRole ? '请先退出联机房间' : (id === 'variant-mode-badge' || id === 'btn-standard-new-game' ? '切换棋制：象棋或揭棋' : '');
       }
     });
 
@@ -1812,8 +1815,113 @@ class Xiangqi3DApp {
     this.updateRestartButtonLabel();
   }
 
+  // Only user entry points ask for consent. Restores, URL loads and negotiated
+  // network actions keep their explicit, non-interactive engine paths.
+  hasMatchToReplace() {
+    return Boolean(this.engine.history.length || this.customEndgameSnapshot || this.endgameEditor ||
+      this.replayMode || this.gameOver || this.activeDrillVfxType);
+  }
+
+  canChangeLocalMatch() {
+    if (this.onlineRole) {
+      this.showCenterCallout('请先退出联机房间', this.onlineRole, '对局设置');
+      return false;
+    }
+    const cancellableWork = Boolean(this.activeAIRequest || this.hintMoveTimer != null);
+    if ((this.isBusy && !cancellableWork) || this._savedCamBeforeVFX) {
+      this.showCenterCallout('请等当前动作结束后再切换', this.engine.turn, '对局设置');
+      return false;
+    }
+    return true;
+  }
+
+  confirmMatchChange(title, message, label, apply) {
+    if (this.pendingMatchChange) return;
+    const dialog = document.getElementById('match-change-dialog');
+    // No background hint/AI may advance the board behind the decision.
+    const wasPlaying = Boolean(this.replayMode && this.replayAutoTimer);
+    const pendingWork = !this.onlineRole && this.isBusy && (this.activeAIRequest || this.hintMoveTimer != null);
+    const wasHint = this.activeAIRequest?.payload?.difficulty === 'grandmaster_hint' || this.hintMoveTimer != null;
+    if (wasPlaying) this.stopReplayAutoPlay();
+    if (pendingWork) {
+      this.cancelPendingAIMoves();
+      this.clearGrandmasterHint3D?.();
+      this.isBusy = false;
+    }
+    const position = pendingWork ? this.captureAIPosition() : null;
+    const restorePlayback = () => {
+      if (wasPlaying && this.replayMode && !this.replayAutoTimer) this.toggleReplayAutoPlay();
+      if (position && !this.onlineRole && this.isAIPositionCurrent(position)) {
+        if (wasHint) this.requestRedGrandmasterMove();
+        else this.onTurnFinished();
+      }
+    };
+    if (!dialog || typeof dialog.showModal !== 'function') {
+      if (typeof window.confirm === 'function' && window.confirm(title + '\n' + message)) apply();
+      else restorePlayback();
+      return;
+    }
+    document.getElementById('match-change-title').textContent = title;
+    document.getElementById('match-change-message').textContent = message;
+    document.getElementById('match-change-apply').textContent = label;
+    this.pendingMatchChange = { apply, cancel: restorePlayback };
+    dialog.oncancel = event => { event.preventDefault(); this.resolveMatchChange(false); };
+    dialog.onclick = event => {
+      if (event.target !== dialog) return;
+      const r = dialog.getBoundingClientRect();
+      if (event.clientX < r.left || event.clientX > r.right || event.clientY < r.top || event.clientY > r.bottom) this.resolveMatchChange(false);
+    };
+    dialog.showModal();
+    document.getElementById('match-change-cancel')?.focus();
+  }
+
+  resolveMatchChange(accepted) {
+    const pending = this.pendingMatchChange;
+    if (!pending) return;
+    this.pendingMatchChange = null;
+    const dialog = document.getElementById('match-change-dialog');
+    if (dialog?.open) dialog.close();
+    if (accepted) return pending.apply();
+    pending.cancel();
+  }
+
+  requestLocalReplacement(title, label, apply, extra = '') {
+    if (!this.canChangeLocalMatch()) return;
+    const proceed = () => { if (this.canChangeLocalMatch()) apply(); };
+    if (!this.hasMatchToReplace()) return proceed();
+    const detail = this.endgameEditor ? '未保存的布阵将丢失，原棋局和棋谱会被替换。' :
+      this.replayMode ? '将退出复盘，当前棋局和棋谱会被替换。' :
+      '当前盘面和棋谱会被替换，不能通过悔棋恢复。';
+    this.confirmMatchChange(title, detail + extra, label, proceed);
+  }
+
+  leaveLocalStudy() {
+    if (this.endgameEditor) this.exitEndgameEditor(false);
+    if (this.replayMode) this.exitReplayMode(true);
+  }
+
+  requestGameMode(mode) {
+    if (!['pvp', 'easy', 'hard', 'inferno'].includes(mode) || this.pendingMatchChange) return;
+    if (this.onlineRole || this.endgameEditor) return;
+    if (this.gameMode === mode) return; // preserve even a pending AI calculation
+    if (this._savedCamBeforeVFX) return;
+    if (this.isBusy) {
+      // A thinking opponent may be changed immediately. A moving piece or a
+      // requested hint must finish first; never interrupt a partly applied move.
+      const isOpponent = this.activeAIRequest && this.activeAIRequest.payload?.difficulty !== 'grandmaster_hint' && !this.endgameEditor && this.gameMode !== 'pvp' &&
+        (this.replayMode ? this.replayBranchActive && this.engine.turn !== (this.replayHumanColor || RED) : this.engine.turn === BLACK);
+      if (!isOpponent) {
+        this.showCenterCallout('请等当前动作结束后再切换', this.engine.turn, '切换对手');
+        return;
+      }
+      this.cancelPendingAIMoves();
+      this.isBusy = false;
+    }
+    this.setGameMode(mode);
+  }
+
   setGameMode(mode) {
-    if (this.isBusy || this.endgameEditor || (this.onlineRole && mode !== 'pvp')) return;
+    if (!['pvp', 'easy', 'hard', 'inferno'].includes(mode) || this.isBusy || this.endgameEditor || (this.onlineRole && mode !== 'pvp')) return;
     this.gameMode = mode;
     this.updatePiecesOrientation();
     ['pvp', 'easy', 'hard', 'inferno'].forEach(m => {
@@ -1922,26 +2030,16 @@ class Xiangqi3DApp {
   }
 
   handleRestartButton() {
-    if (this.endgameEditor) this.exitEndgameEditor(false);
-    if (this.replayMode) {
-      this.exitReplayMode(true);
-    }
-
-    if (this.gameOver) {
-      this.handlePlayAgain();
-      return;
-    }
-
-    if (this.onlineRole) {
-      this.requestRematchOnline(false);
-      return;
-    }
-
-    if (this.customEndgameSnapshot) {
-      this.replayEndgame();
-      return;
-    }
-    this.restartGame();
+    if (this.onlineRole) return this.requestRematchOnline(Boolean(this.gameOver));
+    if (!this.endgameEditor && !this.replayMode && this.gameOver)
+      return this._savedCamBeforeVFX ? undefined : this.handlePlayAgain();
+    const reset = () => {
+      this.leaveLocalStudy();
+      if (this.customEndgameSnapshot) this.replayEndgame();
+      else this.restartGame();
+    };
+    const puzzle = Boolean(this.customEndgameSnapshot);
+    this.requestLocalReplacement(puzzle ? '从残局起点重试？' : '重新开局？', puzzle ? '重置残局' : '重新开局', reset);
   }
 
   handlePlayAgain() {
@@ -1957,19 +2055,40 @@ class Xiangqi3DApp {
   }
 
   openVariantSelectModal() {
-    if (this.onlineRole && this.conn?.open) {
-      this.showCenterCallout('联机中不可切换棋制', this.onlineRole);
-      return;
-    }
+    if (!this.canChangeLocalMatch()) return;
     this.sfx.playSelect();
     this.toggleMoreMenu(false);
-    document.getElementById('scene-select-modal')?.classList.add('hidden');
+    this.toggleSceneModal(false);
     this.renderVariantModalOptions();
-    document.getElementById('variant-select-modal')?.classList.remove('hidden');
+    this.setPickerVisible('variant-select-modal', true);
   }
 
   closeVariantSelectModal() {
-    document.getElementById('variant-select-modal')?.classList.add('hidden');
+    this.setPickerVisible('variant-select-modal', false);
+  }
+
+  setPickerVisible(id, visible) {
+    const popup = document.getElementById(id);
+    if (!popup || visible === !popup.classList.contains('hidden')) return;
+    if (visible) {
+      popup._returnFocus = document.activeElement;
+      popup.classList.remove('hidden');
+      const buttons = Array.from(popup.querySelectorAll('button:not(:disabled)'));
+      (popup.querySelector('button[aria-pressed="true"]') || buttons[0])?.focus({ preventScroll: true });
+      popup.onkeydown = event => {
+        if (event.key === 'Escape') { event.preventDefault(); this.setPickerVisible(id, false); }
+        if (event.key !== 'Tab' || !buttons.length) return;
+        const first = buttons[0], last = buttons[buttons.length - 1];
+        if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
+        if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
+      };
+    } else {
+      popup.classList.add('hidden');
+      popup.onkeydown = null;
+      const target = popup._returnFocus;
+      if (target?.isConnected && target.getClientRects().length) target.focus({ preventScroll: true });
+      popup._returnFocus = null;
+    }
   }
 
   renderVariantModalOptions() {
@@ -1977,9 +2096,9 @@ class Xiangqi3DApp {
     if (!container) return;
     const currentVariant = this.engine.variantMode || this.variantMode || 'xiangqi';
     container.innerHTML = this.variantRegistry.map(v => {
-      const isCurrent = v.id === currentVariant && !this.customEndgameSnapshot;
+      const isCurrent = v.id === currentVariant;
       return `
-        <button type="button" onclick="window.gameApp.selectChessVariant('${v.id}')"
+        <button type="button" aria-pressed="${isCurrent}" onclick="window.gameApp.selectChessVariant('${v.id}')"
           class="md-btn w-full text-left rounded-2xl p-3.5 border-2 transition-all flex items-start gap-3 ${
             isCurrent
               ? 'border-red-700 bg-gradient-to-r from-red-50/95 to-amber-50/95 shadow-md'
@@ -1999,7 +2118,7 @@ class Xiangqi3DApp {
                 }">${v.badge}</span>
               </div>
               <span class="serif-cn text-[11px] font-bold ${isCurrent ? 'text-red-700' : 'text-amber-700'}">
-                ${isCurrent ? '● 当前 · 开启新局' : '开启 ▶'}
+                ${isCurrent ? '✓ 正在使用' : '切换棋制'}
               </span>
             </div>
             <p class="serif-cn text-xs text-slate-600 leading-relaxed mt-1">${v.desc}</p>
@@ -2007,23 +2126,32 @@ class Xiangqi3DApp {
         </button>
       `;
     }).join('');
+    if (this.customEndgameSnapshot || this.endgameEditor || this.replayMode) {
+      container.insertAdjacentHTML('beforeend', '<button type="button" class="md-btn w-full border rounded-xl py-2 text-sm font-bold" onclick="window.gameApp.restartStandardGame()">以当前棋制开始标准新局</button>');
+    }
   }
 
   selectChessVariant(variantId) {
-    if (this.endgameEditor) this.exitEndgameEditor(false);
-    if (this.onlineRole && this.conn?.open) {
-      this.showCenterCallout('联机中不可切换棋制', this.onlineRole);
+    if (!this.canChangeLocalMatch()) return;
+    const target = this.variantRegistry.find(v => v.id === variantId);
+    if (!target) return;
+    if (target.id === (this.engine.variantMode || this.variantMode)) {
+      this.closeVariantSelectModal();
       return;
     }
-    const target = this.variantRegistry.find(v => v.id === variantId) || this.variantRegistry[0];
-    this.variantMode = target.id;
-    this.engine.variantMode = target.id;
+    this.requestLocalReplacement(`切换为${target.name}并开新局？`, '切换并开局', () => {
+      this.startStandardVariant(target.id);
+      this.showCenterCallout(`已开启${target.name}新局`, RED, '切换棋制');
+    });
+  }
+
+  startStandardVariant(id) {
+    this.leaveLocalStudy();
     this.closeVariantSelectModal();
     this.customEndgameSnapshot = null;
-    this.endgameEditor = false;
-    document.getElementById('custom-endgame-panel')?.classList.add('hidden');
+    this.variantMode = id;
+    this.activeDrillVfxType = this.activeDrillWinningMove = null;
     this.restartGame();
-    this.showCenterCallout(`开启【${target.name}】新局`, RED, '棋制切换');
   }
 
   toggleSceneModal(forceState) {
@@ -2037,7 +2165,7 @@ class Xiangqi3DApp {
       document.getElementById('online-modal')?.classList.add('hidden');
       this.renderSceneModalOptions();
     }
-    modal.classList.toggle('hidden', !willShow);
+    this.setPickerVisible('scene-select-modal', willShow);
   }
 
   renderSceneModalOptions() {
@@ -2062,7 +2190,7 @@ class Xiangqi3DApp {
         : (isStudy ? 'bg-amber-100 text-amber-900' : 'bg-emerald-100 text-emerald-900');
       const statusCls = isBattlefield ? 'text-red-800' : (isStudy ? 'text-amber-800' : 'text-emerald-800');
       return `
-        <button type="button" onclick="window.gameApp.switchScene('${sc.id}')"
+        <button type="button" aria-pressed="${isCurrent}" onclick="window.gameApp.selectSceneFromPicker('${sc.id}')"
           class="md-btn w-full text-left rounded-2xl p-3.5 border-2 transition-all flex items-start gap-3 ${
             isCurrent ? activeBorder : 'border-slate-200 bg-white/90 hover:bg-amber-50/50'
           }">
@@ -2082,6 +2210,11 @@ class Xiangqi3DApp {
         </button>
       `;
     }).join('');
+  }
+
+  selectSceneFromPicker(id) {
+    if (id === this.currentSceneId && !this._sceneAfterCheckmateVFX) return this.toggleSceneModal(false);
+    this.switchScene(id);
   }
 
   switchScene(sceneId, announce = true) {
@@ -2151,12 +2284,9 @@ class Xiangqi3DApp {
     button.toggleAttribute('data-scene-pending', Boolean(this._sceneAfterCheckmateVFX));
   }
 
-  restartStandardGame(isRemote = false) {
-    if (this.onlineRole && this.conn?.open && !isRemote) {
-      this.showCenterCallout('联机中请点「重新对局」发起申请', this.onlineRole);
-      return;
-    }
-    this.openVariantSelectModal();
+  restartStandardGame() {
+    const variant = this.engine.variantMode || this.variantMode || 'xiangqi';
+    this.requestLocalReplacement('开始标准新局？', '开始标准新局', () => this.startStandardVariant(variant));
   }
 
   replayEndgame(isRemote = false) {

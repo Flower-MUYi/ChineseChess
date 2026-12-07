@@ -4,7 +4,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport"
-    content="width=device-width, initial-scale=1.0, maximum-scale=1.0, minimum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+    content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <title>中国象棋 3D</title>
   <script src="https://cdn.tailwindcss.com"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
@@ -19,7 +19,7 @@
   <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Rounded:opsz,wght,FILL,GRAD@24,500,1,0"
     rel="stylesheet" />
   <link rel="stylesheet" href="ChineseChessCSS/fonts.css" />
-  <link rel="stylesheet" href="ChineseChessCSS/style.css?v=20261207r2" />
+  <link rel="stylesheet" href="ChineseChessCSS/style.css?v=20261207r4" />
   <link rel="stylesheet" href="ChineseChessCSS/animations.css" />
 </head>
 
@@ -118,85 +118,28 @@
     </div>
   </div>
 
-  <header
-    class="pointer-events-none fixed top-0 left-0 right-0 z-20 p-2 md:p-3.5 flex flex-col gap-1.5 max-w-5xl mx-auto">
-    <div
-      class="pointer-events-auto md-card imperial-header-card relative overflow-hidden rounded-2xl px-3 py-1.5 md:px-4 md:py-2 flex flex-nowrap items-center justify-between gap-2 min-w-0">
-
-      <div class="flex items-center gap-2 min-w-0 shrink">
-        <button id="btn-scene-switcher" type="button" onclick="window.gameApp.toggleSceneModal()"
-          title="切换场景（当前：翠竹石案）"
-          class="md-btn w-8 h-8 rounded-xl bg-gradient-to-br from-red-700 via-red-800 to-amber-700 hover:from-red-600 hover:to-amber-600 flex items-center justify-center text-amber-50 shadow-md serif-cn font-bold text-base shrink-0 cursor-pointer ring-1 ring-amber-300/60">
-          帥
-        </button>
-        <div class="leading-tight min-w-0">
-          <div class="flex flex-nowrap items-center gap-1.5 whitespace-nowrap">
-            <h1 class="serif-cn font-black text-slate-900 text-xs sm:text-sm md:text-base">中国象棋 3D</h1>
-            <span id="variant-mode-badge" onclick="window.gameApp.openVariantSelectModal()" title="切换棋制（象棋 / 揭棋）"
-              class="inline-block cursor-pointer serif-cn text-[10px] font-bold px-2 py-0.5 rounded-full bg-red-800/10 text-red-900 border border-red-800/20">
-              象棋
-            </span>
-            <span id="scene-badge" onclick="window.gameApp.toggleSceneModal()" title="切换 3D 雅集场景"
-              class="inline-block cursor-pointer serif-cn text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-900/10 text-amber-950 border border-amber-900/20">
-              翠竹石案
-            </span>
-          </div>
-          <p id="ai-telemetry-text" class="serif-cn text-[10px] text-slate-600 truncate max-w-[150px] sm:max-w-xs">
-            库着就绪 · 均势
-          </p>
+  <header id="board-header" class="pointer-events-none fixed top-0 inset-x-0 z-20 max-w-5xl mx-auto">
+    <div class="pointer-events-auto md-card imperial-header-card board-header-card">
+      <div class="board-identity"><span class="board-seal" aria-hidden="true">帥</span>
+        <div class="board-title"><h1>中国象棋 <small>3D</small></h1>
+          <p id="ai-telemetry-text" title="局势评估">库着就绪 · 均势</p>
         </div>
+        <button id="variant-mode-badge" type="button" onclick="window.gameApp.openVariantSelectModal()" aria-haspopup="dialog" aria-controls="variant-select-modal" title="切换棋制：象棋或揭棋">象棋</button>
       </div>
-
-      <div class="flex flex-nowrap shrink-0 items-center bg-amber-950/10 p-0.5 rounded-xl gap-0.5 border border-amber-900/10" role="group" aria-label="对局模式">
-        <button id="mode-pvp" onclick="window.gameApp.setGameMode('pvp')"
-          class="md-btn serif-cn px-2 py-1 rounded-lg text-[11px] font-bold text-slate-700 flex items-center gap-1">
-          <span class="material-symbols-rounded text-[14px] hidden sm:inline">group</span>
-          <span>双人</span>
-        </button>
-        <button id="mode-easy" onclick="window.gameApp.setGameMode('easy')"
-          class="md-btn serif-cn px-2 py-1 rounded-lg text-[11px] font-bold text-slate-700 flex items-center gap-1">
-          <span>简单</span>
-        </button>
-        <button id="mode-hard" onclick="window.gameApp.setGameMode('hard')"
-          class="md-btn serif-cn px-2 py-1 rounded-lg text-[11px] font-bold text-slate-700 flex items-center gap-1">
-          <span>困难</span>
-        </button>
-        <button id="mode-inferno" onclick="window.gameApp.setGameMode('inferno')"
-          class="md-btn serif-cn seg-inferno-active px-2.5 py-1 rounded-lg text-[11px] font-bold text-slate-700 flex items-center gap-0.5">
-          <span class="material-symbols-rounded text-[14px]">local_fire_department</span>
-          <span>宗师</span>
-        </button>
+      <div class="opponent-picker" role="group" aria-label="选择对手">
+        <span class="picker-caption" aria-hidden="true">对手</span>
+        <button id="mode-pvp" type="button" class="md-btn" onclick="window.gameApp.requestGameMode('pvp')" aria-label="同屏双人" aria-pressed="false">双人</button>
+        <button id="mode-easy" type="button" class="md-btn" onclick="window.gameApp.requestGameMode('easy')" aria-label="人机简单" aria-pressed="false">简单</button>
+        <button id="mode-hard" type="button" class="md-btn" onclick="window.gameApp.requestGameMode('hard')" aria-label="人机困难" aria-pressed="false">困难</button>
+        <button id="mode-inferno" type="button" class="md-btn seg-inferno-active" onclick="window.gameApp.requestGameMode('inferno')" aria-label="人机宗师" aria-pressed="true">宗师</button>
       </div>
-
-      <div class="flex items-center gap-1.5 shrink-0">
-        <div id="turn-badge"
-          class="rounded-xl bg-white/75 border border-amber-900/15 px-2.5 py-1 flex items-center gap-1.5 transition-all duration-300 shadow-sm">
-          <span id="turn-dot" class="w-2.5 h-2.5 rounded-full bg-red-600 ring-4 ring-red-600/20"></span>
-          <span id="turn-text" class="serif-cn font-bold text-xs text-red-800">红方行棋</span>
-          <span id="ai-thinking"
-            class="hidden items-center gap-1 text-[10px] font-bold text-amber-950 bg-amber-500/20 px-2 py-0.5 rounded-full">
-            <span class="w-1.5 h-1.5 rounded-full bg-red-600 animate-ping"></span>
-            <span id="ai-thinking-label" class="serif-cn">推演中</span>
-          </span>
+      <div class="board-status">
+        <div id="turn-badge"><span id="turn-dot" class="w-2 h-2 rounded-full bg-red-600"></span><span id="turn-text" aria-live="polite" aria-atomic="true">红方行棋</span>
+          <span id="ai-thinking" class="hidden"><span id="ai-thinking-label">推演中</span></span>
         </div>
-
-        <button id="captured-toggle" type="button" onclick="window.gameApp.toggleCapturedTray()"
-          class="hidden md-btn serif-cn rounded-xl bg-amber-50/90 hover:bg-amber-100 border border-amber-300/90 px-2.5 py-1 text-[11px] font-bold text-amber-950 shadow-sm shrink-0"
-          title="展开或收起战果匣">
-          战果 ▼
-        </button>
-
-        <div id="check-badge"
-          class="hidden check-badge-pulse bg-gradient-to-r from-red-700 to-amber-600 text-white rounded-xl px-2.5 py-1 items-center gap-0.5 shadow-md border border-amber-300/60">
-          <span class="material-symbols-rounded text-[15px]">warning</span>
-          <span class="serif-cn font-bold text-xs">将军</span>
-        </div>
+        <div id="check-badge" class="hidden check-badge-pulse">将军</div>
       </div>
-
-      <div class="absolute bottom-0 left-0 right-0 h-[3px] bg-slate-950/85 overflow-hidden">
-        <div id="eval-bar-red" class="h-full bg-gradient-to-r from-red-700 via-red-500 to-amber-400 transition-all duration-500"
-          style="width: 50%;"></div>
-      </div>
+      <div class="board-eval-track" aria-hidden="true"><div id="eval-bar-red" class="h-full bg-gradient-to-r from-red-700 via-red-500 to-amber-400 transition-all duration-500" style="width:50%"></div></div>
     </div>
 
     <div id="cycle-warning-banner" onclick="window.gameApp.hideCycleWarningBanner()" title="点击关闭"
@@ -380,46 +323,43 @@
     </div>
   </section>
 
-  <div id="more-tools-menu"
-    class="fixed bottom-16 md:bottom-20 left-1/2 -translate-x-1/2 z-30 hidden w-[92vw] max-w-sm">
-    <div class="md-card brocade-panel rounded-2xl p-2.5 border border-amber-300/80 shadow-2xl grid grid-cols-2 gap-1.5">
-      <button id="btn-endgame-editor"
-        onclick="window.gameApp.toggleMoreMenu(false); window.gameApp.enterEndgameEditor();"
-        class="md-btn serif-cn px-3 py-2 rounded-xl bg-amber-50/90 hover:bg-amber-100 text-amber-950 text-xs font-bold flex items-center gap-1.5 border border-amber-200/80">
-        <span class="material-symbols-rounded text-[17px] text-amber-600">edit_square</span>
-        <span>残局工坊</span>
-      </button>
-      <button id="btn-share-endgame" onclick="window.gameApp.toggleMoreMenu(false); window.gameApp.shareCurrentBoard();"
-        class="md-btn serif-cn px-3 py-2 rounded-xl bg-amber-50/90 hover:bg-amber-100 text-amber-950 text-xs font-bold flex items-center gap-1.5 border border-amber-200/80">
-        <span class="material-symbols-rounded text-[17px] text-amber-700">share</span>
-        <span>分享残局</span>
-      </button>
-      <button id="btn-replay-tool"
-        onclick="window.gameApp.toggleMoreMenu(false); window.gameApp.openReplayPanel();"
-        class="md-btn serif-cn px-3 py-2 rounded-xl bg-orange-50/90 hover:bg-orange-100 text-orange-950 text-xs font-bold flex items-center gap-1.5 border border-orange-200/80">
-        <span class="material-symbols-rounded text-[17px] text-red-700">history_edu</span>
-        <span>局谱复盘</span>
-      </button>
-      <button id="btn-vfx-panel" onclick="window.gameApp.toggleMoreMenu(false); window.gameApp.toggleVFXDrawer(true);"
-        class="md-btn serif-cn px-3 py-2 rounded-xl bg-red-50/90 hover:bg-red-100 text-red-950 text-xs font-bold flex items-center gap-1.5 border border-red-200/80">
-        <span class="material-symbols-rounded text-[17px] text-red-600">auto_awesome</span>
-        <span>绝杀演武</span>
-      </button>
-      <button onclick="window.gameApp.toggleMoreMenu(false); window.gameApp.startQRScanner()"
-        class="md-btn serif-cn px-3 py-2 rounded-xl bg-indigo-50/90 hover:bg-indigo-100 text-indigo-950 text-xs font-bold flex items-center gap-1.5 border border-indigo-200/80">
-        <span class="material-symbols-rounded text-[17px]">qr_code_scanner</span>
-        <span>扫码识局</span>
-      </button>
-      <button id="btn-standard-new-game"
-        onclick="window.gameApp.openVariantSelectModal();"
-        class="md-btn serif-cn px-3 py-2 rounded-xl bg-slate-100/90 hover:bg-slate-200 text-slate-800 text-xs font-bold flex items-center gap-1.5 border border-slate-300/80">
-        <span class="material-symbols-rounded text-[17px] text-slate-700">dashboard_customize</span>
-        <span>棋制选择</span>
-      </button>
+  <section id="more-tools-menu" class="hidden" aria-label="棋桌工具">
+    <div class="md-card brocade-panel tools-sheet">
+      <div class="tools-heading"><h2>棋桌工具</h2><button type="button" class="md-btn tools-close" onclick="window.gameApp.toggleMoreMenu(false)" aria-label="关闭棋桌工具">×</button></div>
+      <section aria-label="练习与棋谱"><h3>练习与棋谱</h3><div class="tool-grid">
+          <button type="button" id="btn-endgame-editor" onclick="window.gameApp.toggleMoreMenu(false); window.gameApp.enterEndgameEditor()" class="md-btn"><span class="material-symbols-rounded" aria-hidden="true">edit_square</span><span>残局工坊</span></button>
+          <button type="button" id="btn-vfx-panel" onclick="window.gameApp.toggleMoreMenu(false); window.gameApp.toggleVFXDrawer(true)" class="md-btn"><span class="material-symbols-rounded" aria-hidden="true">auto_awesome</span><span>绝杀演武</span></button>
+          <button type="button" id="btn-replay-tool" onclick="window.gameApp.toggleMoreMenu(false); window.gameApp.openReplayPanel()" class="md-btn"><span class="material-symbols-rounded" aria-hidden="true">history_edu</span><span>局谱复盘</span></button>
+          <button type="button" id="btn-share-endgame" onclick="window.gameApp.toggleMoreMenu(false); window.gameApp.shareCurrentBoard()" class="md-btn"><span class="material-symbols-rounded" aria-hidden="true">share</span><span>分享残局</span></button>
+          <button type="button" id="btn-scan-board" onclick="window.gameApp.toggleMoreMenu(false); window.gameApp.startQRScanner()" class="md-btn"><span class="material-symbols-rounded" aria-hidden="true">qr_code_scanner</span><span>扫码识局</span></button>
+      </div></section>
+      <section aria-label="棋桌设置"><h3>棋桌设置</h3><div class="tool-grid">
+          <button type="button" id="btn-standard-new-game" onclick="window.gameApp.openVariantSelectModal()" class="md-btn" aria-haspopup="dialog"><span class="material-symbols-rounded" aria-hidden="true">dashboard_customize</span><span>切换棋制</span></button>
+          <button type="button" id="btn-scene-switcher" onclick="window.gameApp.toggleSceneModal()" class="md-btn" aria-haspopup="dialog"><span class="material-symbols-rounded" aria-hidden="true">landscape</span><span>场景</span><small id="scene-badge">翠竹石案</small></button>
+          <button type="button" id="btn-cam-cycle" onclick="window.gameApp.cycleCameraPreset()" class="md-btn" title="切换视角：正视、俯视或环绕"><span class="material-symbols-rounded" id="cam-cycle-icon" aria-hidden="true">visibility</span><span>视角</span><small id="cam-cycle-label">正视</small></button>
+          <button type="button" id="btn-sound" onclick="window.gameApp.toggleSound()" class="md-btn" title="切换音效"><span class="material-symbols-rounded" id="icon-sound" aria-hidden="true">volume_up</span><span>音效</span></button>
+          <button type="button" id="captured-toggle" class="md-btn hidden" onclick="window.gameApp.toggleMoreMenu(false); window.gameApp.toggleCapturedTray()" title="展开或收起战果匣">战果</button>
+      </div></section>
+      <section class="room-tools" aria-label="联机对局"><h3>联机对局</h3><div class="tool-grid">
+          <button type="button" id="btn-offer-draw" onclick="window.gameApp.toggleMoreMenu(false); window.gameApp.requestDraw()" class="md-btn hidden"><span class="material-symbols-rounded" aria-hidden="true">handshake</span><span>求和</span></button>
+          <button type="button" id="btn-resign" onclick="window.gameApp.toggleMoreMenu(false); window.gameApp.resignOnline()" class="md-btn hidden"><span class="material-symbols-rounded" aria-hidden="true">flag</span><span>认输</span></button>
+      </div></section>
     </div>
-  </div>
+  </section>
 
-  <div id="variant-select-modal"
+  <dialog id="match-change-dialog" aria-labelledby="match-change-title" aria-describedby="match-change-message">
+    <div class="md-card brocade-panel match-change-card">
+      <div class="dialog-eyebrow">对局确认</div>
+      <h2 id="match-change-title">切换对局？</h2>
+      <p id="match-change-message">离开前请确认当前棋局。</p>
+      <div class="dialog-actions">
+        <button type="button" class="md-btn" id="match-change-cancel" autofocus onclick="window.gameApp.resolveMatchChange(false)">留在本局</button>
+        <button type="button" class="md-btn" id="match-change-apply" onclick="window.gameApp.resolveMatchChange(true)">确认切换</button>
+      </div>
+    </div>
+  </dialog>
+
+  <div id="variant-select-modal" role="dialog" aria-modal="true" aria-labelledby="variant-picker-title"
     class="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-sm hidden flex items-center justify-center p-4"
     onclick="if(event.target===this) window.gameApp.closeVariantSelectModal()">
     <div class="md-card brocade-panel rounded-3xl w-full max-w-md p-4 sm:p-5 border border-amber-300/80 shadow-2xl space-y-3.5">
@@ -429,18 +369,18 @@
             <span class="material-symbols-rounded text-[18px]">dashboard_customize</span>
           </div>
           <div>
-            <h3 class="serif-cn font-black text-slate-900 text-sm sm:text-base leading-tight">棋制选择</h3>
-            <p class="serif-cn text-[11px] text-slate-600">择一棋制并开启新局</p>
+            <h3 class="serif-cn font-black text-slate-900 text-sm sm:text-base leading-tight" id="variant-picker-title">切换棋制</h3>
+            <p class="serif-cn text-[11px] text-slate-600">象棋 / 揭棋 · 选择对局规则</p>
           </div>
         </div>
-        <button type="button" onclick="window.gameApp.closeVariantSelectModal()"
+        <button type="button" aria-label="关闭棋制选择" onclick="window.gameApp.closeVariantSelectModal()"
           class="md-btn w-7 h-7 rounded-full bg-slate-200/80 hover:bg-slate-300 text-slate-700 flex items-center justify-center font-bold">×</button>
       </div>
       <div id="variant-options-list" class="space-y-2.5"></div>
     </div>
   </div>
 
-  <div id="scene-select-modal"
+  <div id="scene-select-modal" role="dialog" aria-modal="true" aria-labelledby="scene-picker-title"
     class="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-sm hidden flex items-center justify-center p-4"
     onclick="if(event.target===this) window.gameApp.toggleSceneModal(false)">
     <div class="md-card brocade-panel rounded-3xl w-full max-w-md p-4 sm:p-5 border border-amber-300/80 shadow-2xl space-y-3.5">
@@ -450,77 +390,24 @@
             <span class="material-symbols-rounded text-[18px]">landscape</span>
           </div>
           <div>
-            <h3 class="serif-cn font-black text-slate-900 text-sm sm:text-base leading-tight">雅集场景切换</h3>
+            <h3 class="serif-cn font-black text-slate-900 text-sm sm:text-base leading-tight" id="scene-picker-title">切换棋桌场景</h3>
             <p class="serif-cn text-[11px] text-slate-600">即时切换光影景致 · 对局无缝延续</p>
           </div>
         </div>
-        <button type="button" onclick="window.gameApp.toggleSceneModal(false)"
+        <button type="button" aria-label="关闭场景选择" onclick="window.gameApp.toggleSceneModal(false)"
           class="md-btn w-7 h-7 rounded-full bg-slate-200/80 hover:bg-slate-300 text-slate-700 flex items-center justify-center font-bold">×</button>
       </div>
       <div id="scene-options-list" class="space-y-2.5"></div>
     </div>
   </div>
 
-  <footer class="pointer-events-none fixed bottom-0 left-0 right-0 z-20 p-2 md:p-3.5 flex justify-center">
-    <div
-      class="pointer-events-auto md-card imperial-footer-card rounded-2xl px-2.5 py-1.5 md:px-3.5 md:py-2 flex items-center justify-center gap-1.5 md:gap-2">
-
-      <button id="btn-undo" onclick="window.gameApp.undoMove()"
-        class="md-btn serif-cn px-2.5 py-1.5 rounded-xl bg-white/85 hover:bg-white text-slate-800 text-xs font-bold flex items-center gap-1 border border-amber-900/15">
-        <span class="material-symbols-rounded text-[17px]">undo</span>
-        <span>悔棋</span>
-      </button>
-
-      <button id="btn-hint" onclick="window.gameApp.requestRedGrandmasterMove()"
-        class="md-btn serif-cn px-2.5 py-1.5 rounded-xl bg-white/85 hover:bg-white text-slate-800 text-xs font-bold flex items-center gap-1 border border-amber-900/15"
-        title="推演当前最优妙手">
-        <span class="material-symbols-rounded text-[17px] text-amber-600">tips_and_updates</span>
-        <span>支招</span>
-      </button>
-
-      <button id="btn-restart" onclick="window.gameApp.handleRestartButton()"
-        class="md-btn serif-cn px-2.5 py-1.5 rounded-xl bg-white/85 hover:bg-white text-slate-800 text-xs font-bold flex items-center gap-1 border border-amber-900/15">
-        <span id="restart-icon" class="material-symbols-rounded text-[17px]">restart_alt</span>
-        <span id="restart-label">新局</span>
-      </button>
-
-      <button id="btn-offer-draw" onclick="window.gameApp.requestDraw()"
-        class="hidden md-btn serif-cn px-2.5 py-1.5 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-900 text-xs font-bold border border-amber-200">
-        <span>求和</span>
-      </button>
-      <button id="btn-resign" onclick="window.gameApp.resignOnline()"
-        class="hidden md-btn serif-cn px-2.5 py-1.5 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-800 text-xs font-bold border border-rose-200">
-        <span>认输</span>
-      </button>
-      <button id="btn-online-p2p" onclick="window.gameApp.toggleOnlineModal()"
-        class="md-btn serif-cn px-2.5 py-1.5 rounded-xl bg-indigo-50/90 hover:bg-indigo-100 text-indigo-950 text-xs font-bold flex items-center gap-1 border border-indigo-200">
-        <span id="online-status-dot" class="w-2 h-2 rounded-full bg-slate-400"></span>
-        <span class="material-symbols-rounded text-[16px]">wifi_tethering</span>
-        <span id="online-btn-label">联机</span>
-      </button>
-
-      <div class="h-4 w-[1px] bg-amber-900/20 mx-0.5"></div>
-
-      <button id="btn-cam-cycle" onclick="window.gameApp.cycleCameraPreset()"
-        class="md-btn serif-cn px-2.5 py-1.5 rounded-xl bg-gradient-to-r from-slate-900 to-stone-950 text-amber-50 text-xs font-bold flex items-center gap-1 shadow-sm border border-amber-400/30"
-        title="切换视角 (正视 / 俯视 / 环绕)">
-        <span id="cam-cycle-icon" class="material-symbols-rounded text-[16px] text-amber-300">visibility</span>
-        <span id="cam-cycle-label">正视</span>
-      </button>
-
-      <button id="btn-sound" onclick="window.gameApp.toggleSound()"
-        class="md-btn p-1.5 rounded-xl bg-white/85 hover:bg-white text-slate-700 border border-amber-900/15"
-        title="音效开关">
-        <span id="icon-sound" class="material-symbols-rounded text-[18px] block">volume_up</span>
-      </button>
-
-      <button id="btn-more-menu" onclick="window.gameApp.toggleMoreMenu()"
-        class="md-btn serif-cn px-2 py-1.5 rounded-xl bg-amber-100/90 hover:bg-amber-200 text-amber-950 text-xs font-bold flex items-center gap-0.5 border border-amber-300/80"
-        title="百宝箱 (残局 / 复盘 / 分享 / 绝杀)">
-        <span class="material-symbols-rounded text-[18px]">apps</span>
-        <span>百宝箱</span>
-      </button>
-
+  <footer id="board-footer" aria-label="常用操作" class="pointer-events-none fixed bottom-0 inset-x-0 z-20 flex justify-center">
+    <div class="pointer-events-auto md-card imperial-footer-card board-dock">
+      <button type="button" id="btn-undo" onclick="window.gameApp.undoMove()" class="md-btn"><span class="material-symbols-rounded" aria-hidden="true">undo</span><span>悔棋</span></button>
+      <button type="button" id="btn-hint" onclick="window.gameApp.requestRedGrandmasterMove()" class="md-btn" title="推演当前最优妙手"><span class="material-symbols-rounded" aria-hidden="true">tips_and_updates</span><span>支招</span></button>
+      <button type="button" id="btn-restart" onclick="window.gameApp.handleRestartButton()" class="md-btn"><span class="material-symbols-rounded" id="restart-icon" aria-hidden="true">restart_alt</span><span id="restart-label">新局</span></button>
+      <button type="button" id="btn-online-p2p" onclick="window.gameApp.toggleOnlineModal()" class="md-btn" aria-controls="online-modal"><span class="material-symbols-rounded" aria-hidden="true">wifi_tethering</span><span id="online-status-dot" class="w-2 h-2 rounded-full bg-slate-400" aria-hidden="true"></span><span id="online-btn-label">联机</span></button>
+      <button type="button" id="btn-more-menu" onclick="window.gameApp.toggleMoreMenu()" class="md-btn" aria-expanded="false" aria-controls="more-tools-menu" title="棋桌工具"><span class="material-symbols-rounded" aria-hidden="true">grid_view</span><span>工具</span></button>
     </div>
   </footer>
 
@@ -531,15 +418,15 @@
           <h3 class="serif-cn font-black text-slate-800 text-sm">好友实时联机</h3>
           <p id="online-status-text" class="serif-cn text-[11px] text-slate-600">支持标准局或残局 · 扫码或输入房号即连</p>
         </div>
-        <button onclick="window.gameApp.toggleOnlineModal(false)"
+        <button aria-label="关闭联机面板" onclick="window.gameApp.toggleOnlineModal(false)"
           class="md-btn w-7 h-7 rounded-full bg-slate-200 flex items-center justify-center font-bold">×</button>
       </div>
       <div
         class="flex items-center justify-between text-xs bg-indigo-950/5 px-3 py-2 rounded-xl border border-indigo-900/10">
-        <span class="serif-cn font-bold text-slate-700">房间号（点击复制）：</span><strong id="my-room-code"
+        <span class="serif-cn font-bold text-slate-700">房间号（点击复制）：</span><button type="button" id="my-room-code"
           onclick="window.gameApp.copyRoomCodeOnly()"
           class="serif-cn text-sm px-2.5 py-0.5 rounded-lg bg-white border border-indigo-200 text-indigo-700 cursor-pointer hover:bg-indigo-50 active:scale-95 transition"
-          title="点击复制房间号">未创建</strong></div>
+          title="点击复制房间号">未创建</button></div>
       <div id="invite-qr-section"
         class="hidden rounded-2xl border border-indigo-200 bg-white p-3 text-center space-y-2">
         <div class="serif-cn text-xs font-bold text-slate-700">扫码加入房间</div>
@@ -553,13 +440,13 @@
         <label class="flex items-center gap-1"><input type="radio" name="room-side" value="red" checked> <span class="text-red-700 font-bold">红方（白玉）</span></label>
         <label class="flex items-center gap-1"><input type="radio" name="room-side" value="black"> <span class="text-slate-900 font-bold">黑方（黑曜）</span></label>
       </div>
-      <button id="btn-create-room" onclick="window.gameApp.createOnlineRoom()"
+      <button id="btn-create-room" onclick="window.gameApp.requestCreateOnlineRoom()"
         class="md-btn serif-cn w-full py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold shadow-sm">创建房间并生成二维码</button>
-      <div id="manual-join-row" class="flex gap-2"><input id="join-room-input" maxlength="10" placeholder="输入房间号加入"
+      <div id="manual-join-row" class="flex gap-2"><input id="join-room-input" maxlength="6" aria-label="六位房间号" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="输入 6 位房间号"
           class="serif-cn min-w-0 flex-1 px-3 py-2 rounded-xl bg-white border border-slate-300 text-xs uppercase" /><button
-          onclick="window.gameApp.joinOnlineRoomFromInput()"
+          type="button" id="btn-join-room" onclick="window.gameApp.joinOnlineRoomFromInput()"
           class="md-btn serif-cn px-3 py-2 rounded-xl bg-slate-800 text-white text-xs font-bold">加入</button><button onclick="window.gameApp.startQRScanner()" class="md-btn serif-cn px-3 py-2 rounded-xl bg-indigo-100 text-indigo-800 text-xs font-bold">扫码</button></div>
-      <button id="btn-disconnect-p2p" onclick="window.gameApp.disconnectOnline()"
+      <button id="btn-disconnect-p2p" onclick="window.gameApp.requestLeaveOnlineRoom()"
         class="hidden md-btn serif-cn w-full py-2 rounded-xl bg-red-100 hover:bg-red-200 text-red-700 text-xs font-bold">退出联机房间</button>
     </div>
   </div>
@@ -950,13 +837,13 @@
   <script src="ChineseChessJS/classifier.js"></script>
   <script src="ChineseChessJS/ai-worker.js?v=20261207"></script>
   <script src="ChineseChessJS/textures.js"></script>
-  <script src="ChineseChessJS/app.js?v=20261207r2"></script>
-  <script src="ChineseChessJS/scenes3d.js"></script>
+  <script src="ChineseChessJS/app.js?v=20261207r4"></script>
+  <script src="ChineseChessJS/scenes3d.js?v=20261207r4"></script>
   <script src="ChineseChessJS/vfx-models.js"></script>
   <script src="ChineseChessJS/vfx-animations.js?v=20261207r3"></script>
-  <script src="ChineseChessJS/vfx-core.js?v=20261207r3"></script>
-  <script src="ChineseChessJS/online.js?v=20261207r2"></script>
+  <script src="ChineseChessJS/vfx-core.js?v=20261207r4"></script>
+  <script src="ChineseChessJS/online.js?v=20261207r4"></script>
   <script src="ChineseChessJS/share-qr.js?v=20261207r2"></script>
-  <script src="ChineseChessJS/replay.js?v=20261207r2"></script>
+  <script src="ChineseChessJS/replay.js?v=20261207r4"></script>
 </body>
 </html>

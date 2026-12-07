@@ -1357,9 +1357,9 @@ Object.assign(Xiangqi3DApp.prototype, {
       const fen = url.searchParams.get('fen');
       const mode = url.searchParams.get('mode');
       if (room) {
-        if (fen) this.loadBoardFromFEN(fen, { adjudicate: false });
-        this.joinOnlineRoom(room.trim().toUpperCase());
-        this.showCenterCallout('扫码成功 · 正在加入房间', RED);
+        // The host sends the authoritative board on connect. Do not load an
+        // invite's preview FEN before the player has accepted the replacement.
+        this.requestJoinOnlineRoom(room);
         return;
       }
       if (replayData) {
@@ -1386,8 +1386,7 @@ Object.assign(Xiangqi3DApp.prototype, {
       }
     }
     if (/^[A-Z0-9]{4,10}$/i.test(text)) {
-      this.joinOnlineRoom(text.toUpperCase());
-      this.showCenterCallout('正在加入房间', RED);
+      this.requestJoinOnlineRoom(text);
       return;
     }
     if ((text.split('/').length - 1) === 9) {

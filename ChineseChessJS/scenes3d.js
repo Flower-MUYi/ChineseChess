@@ -1696,13 +1696,29 @@ Object.assign(Xiangqi3DApp.prototype, {
     const menu = document.getElementById('more-tools-menu');
     if (!menu) return;
     const willShow = typeof forceState === 'boolean' ? forceState : menu.classList.contains('hidden');
+    const trigger = document.getElementById('btn-more-menu');
+    if (this._moreMenuDismiss) {
+      document.removeEventListener('pointerdown', this._moreMenuDismiss, true);
+      document.removeEventListener('keydown', this._moreMenuDismiss, true);
+      this._moreMenuDismiss = null;
+    }
     menu.classList.toggle('hidden', !willShow);
+    trigger?.setAttribute('aria-expanded', String(willShow));
     if (willShow) {
       this.sfx.playSelect();
-      document.getElementById('custom-endgame-panel')?.classList.add('hidden');
       document.getElementById('vfx-drawer')?.classList.add('hidden');
       document.getElementById('online-modal')?.classList.add('hidden');
-    }
+      this._moreMenuDismiss = event => {
+        if (event.type === 'keydown') {
+          if (event.key !== 'Escape') return;
+          event.preventDefault();
+        } else if (menu.contains(event.target) || trigger?.contains(event.target)) return;
+        this.toggleMoreMenu(false);
+      };
+      document.addEventListener('pointerdown', this._moreMenuDismiss, true);
+      document.addEventListener('keydown', this._moreMenuDismiss, true);
+      menu.querySelector('button:not(:disabled)')?.focus({ preventScroll: true });
+    } else if (menu.contains(document.activeElement)) trigger?.focus({ preventScroll: true });
   },
 
   showActionBurstPopup(mainText, subText = '', color = RED, styleKind = 'capture') {

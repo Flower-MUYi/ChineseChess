@@ -925,6 +925,20 @@ Object.assign(Xiangqi3DApp.prototype, {
       this.showCenterCallout('联机对局中不可切换演武残局', this.onlineRole);
       return;
     }
+    if (!this.canChangeLocalMatch()) return;
+    const start = () => {
+      this.leaveLocalStudy();
+      this.startUltimateDrill(vfxType, title, badge);
+    };
+    // Switching between untouched demonstration boards is browsing, not
+    // discarding a player's match. Real games and edited/replayed boards ask.
+    const browsing = this._drillStartSnapshot && this._drillStartSnapshot === this.customEndgameSnapshot &&
+      !this.endgameEditor && !this.replayMode && (!this.engine.history.length || this.gameOver);
+    if (browsing) return start();
+    this.requestLocalReplacement('载入绝杀演武残局？', '进入演武', start);
+  },
+
+  startUltimateDrill(vfxType, title, badge) {
     this.toggleVFXDrawer(false);
     this.closeModalOnly();
     this.hideCycleWarningBanner?.();
@@ -943,6 +957,7 @@ Object.assign(Xiangqi3DApp.prototype, {
 
     if (typeof this.loadBoardFromFEN === 'function') {
       this.loadBoardFromFEN(drill.fen, { isCustomEndgame: true });
+      this._drillStartSnapshot = this.customEndgameSnapshot;
     }
 
     // 预选中致胜棋子并展示其合法落点，方便玩家直接点击目标格完成一步绝杀
