@@ -891,15 +891,12 @@ Object.assign(Xiangqi3DApp.prototype, {
           slashPlanes.forEach((pl) => { pl.material.opacity = 0; });
         }
 
+        vfxContext?.frameActors?.(chariot0, chariot1, rookItem0?.mesh, rookItem1?.mesh, kingItem?.mesh);
         if (vfxContext?.setCameraOverride) {
-          const framedModels = [chariot0, chariot1, rookItem0?.mesh, rookItem1?.mesh].filter(model => model?.visible);
-          const framing = { points: framedModels.flatMap(model => this.cinematicFramingBox(
-            { x: model.position.x, y: model.position.y + 0.66, z: model.position.z },
-            0.98 * model.scale.x, 0.85 * model.scale.y, 1.25 * model.scale.z)) };
           if (p < 0.44) {
-            vfxContext.setCameraOverride(new THREE.Vector3(0, 1.15, 0), 12.2, 0.88, Math.sin(p * Math.PI * 2) * 0.28, false, false, framing);
+            vfxContext.setCameraOverride(new THREE.Vector3(0, 1.15, 0), 12.2, 0.88, Math.sin(p * Math.PI * 2) * 0.28);
           } else if (p < 0.78) {
-            vfxContext.setCameraOverride(new THREE.Vector3(0, 0.45, 0), 10.4, 0.94, (p - 0.44) * 0.65, false, false, framing);
+            vfxContext.setCameraOverride(new THREE.Vector3(0, 0.45, 0), 10.4, 0.94, (p - 0.44) * 0.65);
           }
         }
       });
@@ -1021,7 +1018,12 @@ Object.assign(Xiangqi3DApp.prototype, {
         const dropRaw = Math.min(1, Math.max(0, (p - 0.72) / 0.10));
         const dropEase = dropRaw * dropRaw;
         sealRoof.position.set(0, THREE.MathUtils.lerp(7.8, 2.38, dropEase), 0);
-        sealRoof.scale.setScalar(fadeOut * fade);
+        // Reveal the overhead seal only once the camera starts framing the
+        // closing trap. The four wall reveals keep their ground-level shots.
+        const roofReveal = smoothstep(0.58, 0.66, p);
+        sealRoof.visible = roofReveal * fadeOut * fade > 0.015;
+        sealRoof.scale.setScalar(roofReveal * fadeOut * fade);
+        vfxContext?.frameActors?.(sealRoof, kingItem?.mesh);
 
         if (kingItem && kingItem.mesh) {
           kingItem.customDriven = true;
@@ -1281,6 +1283,7 @@ Object.assign(Xiangqi3DApp.prototype, {
             );
           }
         }
+        vfxContext?.frameActors?.(general3D, royalItem?.mesh, p >= 0.62 ? kingItem?.mesh : null);
       });
     }
 
@@ -1679,6 +1682,7 @@ Object.assign(Xiangqi3DApp.prototype, {
             );
           }
         }
+        vfxContext?.frameActors?.(warHorse, rearCannon, horseItem?.mesh, cannonItem?.mesh, p >= 0.58 ? kingItem?.mesh : null);
       });
     }
 
@@ -2245,6 +2249,7 @@ Object.assign(Xiangqi3DApp.prototype, {
             sideSign * 0.28
           );
         }
+        vfxContext?.frameActors?.(tiger3D, p >= 0.62 ? kingItem?.mesh : null);
       });
     }
 
@@ -2476,6 +2481,7 @@ Object.assign(Xiangqi3DApp.prototype, {
             );
           }
         }
+        vfxContext?.frameActors?.(octagonHorse, riderGeneral, thrownSpear, horseItem?.mesh, genItem?.mesh, p >= 0.68 ? kingItem?.mesh : null);
       });
     }
 
@@ -3061,6 +3067,7 @@ Object.assign(Xiangqi3DApp.prototype, {
             toCharge * (1 - toBoard) * 0.16
           );
         }
+        vfxContext?.frameActors?.(horse3D, chariot3D, p < 0.26 ? horseItem?.mesh : null, kingItem?.mesh);
       });
     }
 
@@ -3354,10 +3361,7 @@ Object.assign(Xiangqi3DApp.prototype, {
               new THREE.Vector3(swordPos.x, swordPos.y + 0.65, swordPos.z),
               THREE.MathUtils.lerp(12.2, 10.6, assembleT),
               THREE.MathUtils.lerp(0.88, 0.96, assembleT),
-              0.18 + assembleT * 0.20,
-              false,
-              false,
-              { points: this.cinematicFramingBox(greatsword.position, 1.9, 3.0, 0.95) }
+              0.18 + assembleT * 0.20
             );
           }
         } else {
@@ -3403,16 +3407,12 @@ Object.assign(Xiangqi3DApp.prototype, {
               new THREE.Vector3(kPos.x, THREE.MathUtils.lerp(4.4, 0.95, plungeT), kPos.z),
               11.2,
               0.90,
-              THREE.MathUtils.lerp(0.38, 0.16, plungeT),
-              false,
-              false,
-              { points: [
-                ...this.cinematicFramingBox(greatsword.position, 1.9 * swordFadeOut, 3.0 * swordFadeOut, 0.95 * swordFadeOut),
-                ...this.cinematicFramingBox(kPos, 0.75, 0.7, 0.75)
-              ] }
+              THREE.MathUtils.lerp(0.38, 0.16, plungeT)
             );
           }
         }
+        vfxContext?.frameActors?.(weapon1, weapon2, greatsword, p < 0.22 ? checkerItem0?.mesh : null,
+          p < 0.22 ? checkerItem1?.mesh : null, p >= 0.67 ? kingItem?.mesh : null);
       });
     }
 
@@ -3944,6 +3944,7 @@ Object.assign(Xiangqi3DApp.prototype, {
             Math.sin(p * Math.PI) * 0.18
           );
         }
+        vfxContext?.frameActors?.(troughHorse, horseItem?.mesh, partnerItem?.mesh, kingMesh);
       });
     }
 
@@ -3997,12 +3998,15 @@ Object.assign(Xiangqi3DApp.prototype, {
       ballWithChainAssembly.visible = false;
       group.add(ballWithChainAssembly);
 
+      // The chain is allowed to extend off-screen; track only the falling head.
+      const ballHead = new THREE.Group();
+      ballWithChainAssembly.add(ballHead);
       const ironBall = new THREE.Mesh(new THREE.SphereGeometry(1.12, 26, 22), darkIronMat);
       const magmaWire = new THREE.Mesh(
         new THREE.IcosahedronGeometry(1.14, 1),
         new THREE.MeshBasicMaterial({ color: 0xfbbf24, wireframe: true, transparent: true, opacity: 0.68 })
       );
-      ballWithChainAssembly.add(ironBall, magmaWire);
+      ballHead.add(ironBall, magmaWire);
 
       const spikeDirs = [
         [1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1],
@@ -4017,12 +4021,12 @@ Object.assign(Xiangqi3DApp.prototype, {
         );
         spike.position.copy(dirV).multiplyScalar(1.18);
         spike.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dirV);
-        ballWithChainAssembly.add(spike);
+        ballHead.add(spike);
       });
 
       const topLug = new THREE.Mesh(new THREE.TorusGeometry(0.24, 0.06, 10, 20), goldMat);
       topLug.position.y = 1.18;
-      ballWithChainAssembly.add(topLug);
+      ballHead.add(topLug);
       create3DChainBetween(
         new THREE.Vector3(0, 1.28, 0),
         new THREE.Vector3(0, 8.85, 0),
@@ -4254,6 +4258,7 @@ Object.assign(Xiangqi3DApp.prototype, {
             );
           }
         }
+        vfxContext?.frameActors?.(ballHead, p < 0.26 ? mainAttacker?.mesh : null, p >= 0.26 ? kingItem?.mesh : null);
       });
     }
 
@@ -4280,6 +4285,7 @@ Object.assign(Xiangqi3DApp.prototype, {
       // 在镜头仰视高空太阳融合为熔岩球时趁机切换为此熔岩地图
       // =======================================================================
       const lavaWorldMapGroup = new THREE.Group();
+      lavaWorldMapGroup.name = 'heaven-earth-lava-map';
       lavaWorldMapGroup.visible = false;
       lavaWorldMapGroup.renderOrder = -12;
       group.add(lavaWorldMapGroup);
@@ -4442,9 +4448,15 @@ Object.assign(Xiangqi3DApp.prototype, {
       // 四周圆周被浓密云环围绕在中间；而在最后阶段 (p >= 0.74) 近景切镜时再放大至压顶巨球！
       // =======================================================================
       const sunStartApex = new THREE.Vector3(0, 17.5, 0);
+      // The sky can be raised as one rig when a narrow shot needs a longer orbit.
+      // The arena and the falling debris remain in world space.
+      const skyRig = new THREE.Group();
+      skyRig.name = 'heaven-earth-sky';
+      group.add(skyRig);
       const giantSunGroup = new THREE.Group();
+      giantSunGroup.name = 'heaven-earth-sun';
       giantSunGroup.position.copy(sunStartApex);
-      group.add(giantSunGroup);
+      skyRig.add(giantSunGroup);
 
       const whiteSunCoreMat = new THREE.MeshBasicMaterial({
         color: 0xffffff,
@@ -4597,21 +4609,54 @@ Object.assign(Xiangqi3DApp.prototype, {
       const cloudRingDiscOuter = new THREE.Mesh(new THREE.RingGeometry(2.45, 8.8, 64), cloudRingDiscMatOuter);
       cloudRingDiscOuter.rotation.x = Math.PI / 2;
       cloudRingDiscOuter.position.set(0, 15.9, 0);
-      group.add(cloudRingDiscInner, cloudRingDiscOuter);
-      const cloudFramingDirections = Array.from({ length: 64 }, (_, i) => {
-        const a = i * Math.PI * 2 / 64;
+      cloudRingDiscInner.name = 'heaven-earth-inner-cloud';
+      cloudRingDiscOuter.name = 'heaven-earth-outer-cloud';
+      skyRig.add(cloudRingDiscInner, cloudRingDiscOuter);
+      const cloudFramingDirections = Array.from({ length: 32 }, (_, i) => {
+        const a = i * Math.PI * 2 / 32;
         return { x: Math.cos(a), z: Math.sin(a) };
       });
-      const cloudShotFraming = (p, cloudDisperseT) => {
-        const radius = 8.8 * (1 + cloudDisperseT * 0.52);
-        return {
-          weight: smoothstep(0.09, 0.16, p) * (1 - smoothstep(0.27, 0.41, p)),
-          points: [
-            ...cloudFramingDirections.map(d => ({ x: d.x * radius, y: 15.9, z: d.z * radius })),
-            ...this.cinematicFramingBox(giantSunGroup.position, 2.15, 2.15, 2.15)
-          ]
-        };
+
+      const fittedSkyFraming = { points: [] }; // Explicitly bypass the generic compact-view crop.
+      const setUpwardCamera = (p, cloudDisperseT, targetY, radius, phi, thetaOffset) => {
+        if (!vfxContext?.setCameraOverride) return 0;
+        const frame = this.playableFrame;
+        const scale = vfxContext.getMobileVFXScale?.() ?? 1;
+        const target = new THREE.Vector3(0, targetY, 0);
+        const theta = (vfxContext.baseTheta ?? this._savedCamBeforeVFX?.spherical?.theta ?? 0) + thetaOffset;
+        const desired = { radius: radius * scale, theta, phi };
+        const ringRadius = 9.4 * (1 + cloudDisperseT * 0.52);
+        const endLookUp = 1 - smoothstep(0.386, 0.448, p);
+        const ringWeight = smoothstep(0.115, 0.172, p) * endLookUp;
+        // A little overscan for clouds is intentional as the ring disperses.
+        // Keep the luminous body well inside the safe area before following the debris.
+        const sunRadius = 2.15 * giantSunGroup.scale.x;
+        const fitBody = this.fitCameraRadius(target, desired,
+          this.cinematicFramingBox(giantSunGroup.position, sunRadius, sunRadius, sunRadius), frame, 12);
+        const fitRing = this.fitCameraRadius(target, desired,
+          cloudFramingDirections.map(d => ({ x: d.x * ringRadius, y: 15.9, z: d.z * ringRadius })), frame, 9);
+        const eyeRadius = Math.max(
+          THREE.MathUtils.lerp(desired.radius, fitBody, smoothstep(0.145, 0.20, p) * endLookUp),
+          THREE.MathUtils.lerp(desired.radius, fitRing, ringWeight)
+        );
+        // A fitted radius with phi > PI/2 can put the camera below the map.
+        // Raise the look target AND the sky by the same amount to keep the
+        // composition, but leave the camera with enough clearance for shake.
+        const lift = Math.max(0, 1.4 - (targetY + eyeRadius * Math.cos(phi)));
+        skyRig.position.y = lift;
+        target.y += lift;
+        // This orbit is already eased. Applying a second spring to the radius
+        // or target would reintroduce underground intermediate positions.
+        vfxContext.setCameraOverride(target, eyeRadius / scale, phi, thetaOffset, true, true, fittedSkyFraming);
+        return lift;
       };
+
+      const impactFraming = (worldRadius) => ({
+        points: [
+          ...this.cinematicFramingBox(giantSunGroup.position, worldRadius, worldRadius, worldRadius),
+          ...this.cinematicFramingBox(new THREE.Vector3(0, 0.45, 0), 0.70, 0.48, 0.70)
+        ]
+      });
 
       const wreathedClouds = [];
       for (let c = 0; c < 36; c++) {
@@ -4651,7 +4696,7 @@ Object.assign(Xiangqi3DApp.prototype, {
           : (ringLayer === 1 ? (15.8 + (idxInLayer % 2) * 0.45) : (15.0 + (idxInLayer % 2) * 0.55));
         cGrp.position.set(Math.cos(baseAngle) * baseRad, baseY, Math.sin(baseAngle) * baseRad);
         cGrp.rotation.y = -baseAngle;
-        group.add(cGrp);
+        skyRig.add(cGrp);
         wreathedClouds.push({ cGrp, cMat, ringLayer, baseAngle, baseRad, baseY, idx: c });
       }
 
@@ -4900,6 +4945,7 @@ Object.assign(Xiangqi3DApp.prototype, {
           });
         }
 
+        skyRig.position.y = 0;
         // p >= 0.26 趁镜头仰视高空太阳时将地面切换为炼狱熔岩地图
         const useLavaMap = p >= 0.26;
         if (!useLavaMap) {
@@ -4977,7 +5023,10 @@ Object.assign(Xiangqi3DApp.prototype, {
           const radialSpread = cl.ringLayer === 0
             ? cloudDisperseT * 2.45
             : (cl.ringLayer === 1 ? cloudDisperseT * 2.85 : cloudDisperseT * 3.20);
-          const curR = cl.baseRad + radialSpread;
+          // Preserve an opening over the core during the upward shot. During the
+          // rain, soften foreground puffs so they don't form an opaque mask.
+          const skyOpening = 0.90 * (1 - smoothstep(0.42, 0.54, p));
+          const curR = cl.baseRad + radialSpread + skyOpening;
           const curAng = cl.baseAngle + p * (cl.ringLayer === 0 ? 0.55 : -0.35);
           const horizontalViewCloudDrop = smoothstep(0.45, 0.52, p);
           const targetCloudY = THREE.MathUtils.lerp(
@@ -4991,7 +5040,9 @@ Object.assign(Xiangqi3DApp.prototype, {
             Math.sin(curAng) * curR
           );
           cl.cGrp.rotation.y = -curAng;
-          cl.cMat.opacity = (0.92 - cloudDisperseT * 0.14) * cgWeight;
+          const cloudOpacity = 1 - smoothstep(0.12, 0.20, p) * 0.64
+            - smoothstep(0.46, 0.53, p) * 0.08 - smoothstep(0.74, 0.80, p) * 0.14;
+          cl.cMat.opacity = (0.92 - cloudDisperseT * 0.14) * cgWeight * cloudOpacity;
         });
 
         // =====================================================================
@@ -5106,21 +5157,13 @@ Object.assign(Xiangqi3DApp.prototype, {
           screenBlockerExplosionGroup.visible = false;
           if (vfxContext) vfxContext.whiteoutAlpha = 0;
 
-          if (vfxContext?.setCameraOverride) {
-            // 相机从地面附近 (camPhi = 2.68, camRad = 14.8) 仰望高空 (0, 17.5, 0) 的白色太阳与圆周云环！
-            const camPhi = THREE.MathUtils.lerp(0.58, 2.68, easeSpiral);
-            const camTargetY = THREE.MathUtils.lerp(0.5, sunStartApex.y, easeSpiral);
-            const camRad = THREE.MathUtils.lerp(10.8, 14.8, easeSpiral);
-            vfxContext.setCameraOverride(
-              new THREE.Vector3(0, camTargetY, 0),
-              camRad,
-              camPhi,
-              spiralT * 0.25,
-              true,
-              false,
-              cloudShotFraming(p, cloudDisperseT)
-            );
-          }
+          const camPhi = THREE.MathUtils.lerp(0.58, 2.68, easeSpiral);
+          const camTargetY = THREE.MathUtils.lerp(0.45, sunStartApex.y, easeSpiral);
+          const camRad = THREE.MathUtils.lerp(10.8, 14.8, easeSpiral);
+          const skyLift = setUpwardCamera(p, cloudDisperseT, camTargetY, camRad, camPhi, spiralT * 0.25);
+          [cannonItem0, cannonItem1].forEach((item, idx) => {
+            if (item?.mesh && (idx === 0 || item !== cannonItem0)) item.mesh.position.y += skyLift * easeSpiral;
+          });
         } else if (p < 0.472) {
           // ===================================================================
           // 阶段 3 & 4 (0.22 -> 0.472):
@@ -5176,7 +5219,7 @@ Object.assign(Xiangqi3DApp.prototype, {
 
           // 相机在 0.39 -> 0.455 跟随中心大碎片略微下移视线对准靠近屏幕前方的地板
           const followHeroT = smoothstep(0.39, 0.455, p);
-          const camPhi = THREE.MathUtils.lerp(2.68, 1.86, followHeroT);
+          const camPhi = THREE.MathUtils.lerp(2.68, 1.55, followHeroT);
           const camTargetY = THREE.MathUtils.lerp(curSunY, 2.6, followHeroT);
           const camRad = THREE.MathUtils.lerp(14.8, 12.6, followHeroT);
           const camThetaOff = 0.25 * (1 - followHeroT);
@@ -5229,16 +5272,9 @@ Object.assign(Xiangqi3DApp.prototype, {
             cut1FloorBlastGroup.visible = false;
           }
 
-          if (vfxContext?.setCameraOverride) {
-            vfxContext.setCameraOverride(
-              new THREE.Vector3(0, camTargetY, 0),
-              camRad,
-              camPhi,
-              camThetaOff,
-              true,
-              false,
-              cloudShotFraming(p, cloudDisperseT)
-            );
+          const skyLift = setUpwardCamera(p, cloudDisperseT, camTargetY, camRad, camPhi, camThetaOff);
+          if (heroCenterFragment.visible) {
+            heroCenterFragment.position.y += skyLift * (1 - Math.pow(heroFragT, 2.1));
           }
         } else if (p < 0.74) {
           // ===================================================================
@@ -5431,13 +5467,17 @@ Object.assign(Xiangqi3DApp.prototype, {
             // 附加陨石落地引发的地震镜头微抖动偏移
             const quakeJoltX = Math.sin(p * 390) * (this.cameraShake || 0) * 0.22;
             const quakeJoltY = Math.cos(p * 350) * (this.cameraShake || 0) * 0.26;
+            // Frame the fireball and the king together. The old horizon aim
+            // put the fireball under the top navigation, especially in portrait.
+            const coreRadius = 1.83 * giantSunGroup.scale.x;
             vfxContext.setCameraOverride(
-              new THREE.Vector3(quakeJoltX, 3.05 + quakeJoltY, 0),
+              new THREE.Vector3(quakeJoltX, (curSunY + coreRadius) * 0.52 + quakeJoltY, 0),
               15.4,
-              Math.PI * 0.495,
+              1.38,
               0,
               true,
-              p < 0.495
+              p < 0.495,
+              impactFraming(coreRadius)
             );
           }
         } else {
@@ -5566,13 +5606,15 @@ Object.assign(Xiangqi3DApp.prototype, {
           if (vfxContext?.setCameraOverride) {
             const qx = Math.sin(p * 420) * (0.06 + quakeT * 0.22);
             const qy = Math.cos(p * 380) * (0.06 + quakeT * 0.26);
+            const coreRadius = 1.83 * giantSunGroup.scale.x;
             vfxContext.setCameraOverride(
-              new THREE.Vector3(qx, 1.15 + qy, 0),
+              new THREE.Vector3(qx, (sphereCenterY + coreRadius) * 0.5 + qy, 0),
               9.6,
               1.38,
               0,
               true,
-              p < 0.765
+              p < 0.765,
+              impactFraming(coreRadius)
             );
           }
         }
@@ -5805,6 +5847,7 @@ Object.assign(Xiangqi3DApp.prototype, {
             this.setPiece3DPose(m, kx, 0, kz, rx, 0, 0, sc, 1.0, 0);
           }
         }
+        vfxContext?.frameActors?.(kingItem?.mesh);
       });
     }
 

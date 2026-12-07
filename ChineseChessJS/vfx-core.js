@@ -96,6 +96,86 @@ Object.assign(Xiangqi3DApp.prototype, {
       [-halfDepth, halfDepth].map(z => ({ x: at.x + x, y: at.y + y, z: at.z + z }))));
   },
 
+  // Nearest safe translation of the authored camera. Work in the camera's real
+  // axes after orbit easing and shake, so there is no one-frame clipping lag.
+  solveCinematicFraming(eachPoint, halfX, halfY, near, state, dt) {
+    let loX = -Infinity, hiX = Infinity, loY = -Infinity, hiY = Infinity, minDepth = Infinity;
+    eachPoint((x, y, depth) => {
+      if (!Number.isFinite(x + y + depth)) return;
+      loX = Math.max(loX, x - halfX * depth);
+      hiX = Math.min(hiX, x + halfX * depth);
+      loY = Math.max(loY, y - halfY * depth);
+      hiY = Math.min(hiY, y + halfY * depth);
+      minDepth = Math.min(minDepth, depth);
+    });
+    // Dampen only release: actors never have to wait for the camera to catch up.
+    const release = Math.exp(-dt * 11);
+    const retreat = Math.max(0, state.retreat * release, near - minDepth,
+      (loX - hiX) / (2 * halfX), (loY - hiY) / (2 * halfY));
+    state.retreat = retreat;
+    state.x = Math.max(loX - halfX * retreat, Math.min(hiX + halfX * retreat, state.x * release));
+    state.y = Math.max(loY - halfY * retreat, Math.min(hiY + halfY * retreat, state.y * release));
+    return state;
+  },
+
+  applyCinematicActorFraming(actors, state, dt) {
+    const camera = this.camera;
+    const frame = this.playableFrame;
+    if (!camera?.isPerspectiveCamera || !frame) return;
+    if (!actors.some(Boolean) && !state.retreat && !state.x && !state.y) return;
+    camera.updateMatrixWorld();
+    const view = camera.matrixWorldInverse.elements;
+    const world = camera.matrixWorld.elements;
+    const focal = frame.height / (2 * Math.tan(frame.fov * Math.PI / 360));
+    // The view offset centers the lens in the area that excludes both toolbars.
+    const halfX = Math.max(1, (frame.right - frame.left) * 0.5 - 5) / focal;
+    const halfY = Math.max(1, (frame.bottom - frame.top) * 0.5 - 5) / focal;
+    const point = state.point ??= new THREE.Vector3();
+    const visited = state.visited ??= new Set();
+    visited.clear();
+    this.solveCinematicFraming(consume => {
+      for (const actor of actors) {
+        if (!actor?.visible) continue;
+        let hidden = false;
+        for (let parent = actor.parent; parent; parent = parent.parent) {
+          if (!parent.visible) { hidden = true; break; }
+        }
+        if (hidden) continue;
+        actor.updateWorldMatrix(true, true);
+        actor.traverseVisible(mesh => {
+          // Skip glow sprites, particles, and explicit non-story props. The
+          // transformed mesh bounds follow weapons and articulated limbs.
+          if (!mesh.isMesh || !mesh.geometry || mesh.userData?.cinematicFramingIgnore || visited.has(mesh)) return;
+          visited.add(mesh);
+          const contributes = mat => mat?.visible !== false && (!mat?.transparent || mat.opacity >= 0.12);
+          if (!(Array.isArray(mesh.material) ? mesh.material.some(contributes) : contributes(mesh.material))) return;
+          const geometry = mesh.geometry;
+          if (!geometry.boundingBox) geometry.computeBoundingBox();
+          const box = geometry.boundingBox;
+          if (!box || box.isEmpty()) return;
+          const matrix = mesh.matrixWorld;
+          // Skip fully shrunken models, even if their parent remains visible.
+          const e = matrix.elements;
+          if (e[0] ** 2 + e[1] ** 2 + e[2] ** 2 + e[4] ** 2 + e[5] ** 2 + e[6] ** 2 +
+            e[8] ** 2 + e[9] ** 2 + e[10] ** 2 < 0.0004) return;
+          for (const x of [box.min.x, box.max.x]) for (const y of [box.min.y, box.max.y]) {
+            for (const z of [box.min.z, box.max.z]) {
+              point.set(x, y, z).applyMatrix4(matrix);
+              const { x: wx, y: wy, z: wz } = point;
+              consume(view[0] * wx + view[4] * wy + view[8] * wz + view[12],
+                view[1] * wx + view[5] * wy + view[9] * wz + view[13],
+                -(view[2] * wx + view[6] * wy + view[10] * wz + view[14]));
+            }
+          }
+        });
+      }
+    }, halfX, halfY, camera.near + 0.25, state, dt);
+    camera.position.x += world[0] * state.x + world[4] * state.y + world[8] * state.retreat;
+    camera.position.y += world[1] * state.x + world[5] * state.y + world[9] * state.retreat;
+    camera.position.z += world[2] * state.x + world[6] * state.y + world[10] * state.retreat;
+    camera.updateMatrixWorld();
+  },
+
   getCinematicCutAlpha(p, start, opaqueFrom, opaqueUntil, end) {
     const smooth = t => { const x = Math.max(0, Math.min(1, t)); return x * x * (3 - 2 * x); };
     return smooth((p - start) / (opaqueFrom - start)) * (1 - smooth((p - opaqueUntil) / (end - opaqueUntil)));
@@ -1250,6 +1330,12 @@ Object.assign(Xiangqi3DApp.prototype, {
 
     const vfxContext = {
       cameraOverride: null,
+      baseTheta,
+      getMobileVFXScale,
+      framingActors: [],
+      frameActors(...actors) {
+        this.framingActors = actors;
+      },
       onStage1Update: null,
       cgSceneWeight: 0,
       whiteoutAlpha: 0,
@@ -1348,6 +1434,8 @@ Object.assign(Xiangqi3DApp.prototype, {
     let stage2Triggered = false;
     let stage3Triggered = false;
     let returnFromPose = null;
+    let actorFramingActive = false;
+    const actorFramingState = { x: 0, y: 0, retreat: 0 };
     const chessFocusPoints = [kPos, cPos].flatMap(at => this.cinematicFramingBox(
       { x: at.x, y: 0.45, z: at.z }, 0.58, 0.53, 0.58));
 
@@ -1441,6 +1529,7 @@ Object.assign(Xiangqi3DApp.prototype, {
           }
 
           vfxContext.cameraOverride = null;
+          vfxContext.framingActors.length = 0;
           vfxContext.cutCoverAlpha = 0;
           this._activeCheckerMeshes.forEach(it => { it.customDriven = false; });
 
@@ -1528,6 +1617,8 @@ Object.assign(Xiangqi3DApp.prototype, {
               );
             }
           });
+          if (vfxContext.framingActors.length) actorFramingActive = true;
+          if (actorFramingActive) this.applyCinematicActorFraming(vfxContext.framingActors, actorFramingState, dt);
         } else {
           const p3 = (sec - STAGE2_END) / Math.max(0.01, TOTAL_DURATION - STAGE2_END);
           const ease3 = 1 - Math.pow(1 - p3, 3);
@@ -1588,6 +1679,7 @@ Object.assign(Xiangqi3DApp.prototype, {
               updateCustom3D(1.0, dt, fade3D);
             }
           }
+          if (actorFramingActive && normT < 1) this.applyCinematicActorFraming([kingItem?.mesh], actorFramingState, dt);
 
           // 若 Stage 2 结束时处于全白状态（如天地炮整个屏幕慢慢变到全白），在 Stage 3 前段平滑过渡消散
           if (vfxContext.whiteoutAlpha > 0.01) {
