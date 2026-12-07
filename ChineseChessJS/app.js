@@ -177,51 +177,42 @@ class Xiangqi3DApp {
   bindAIWorkerEvents(worker) {
     if (!worker) return;
     worker.onmessage = (e) => {
+      const request = this.activeAIRequest;
+      if (this.aiWorker !== worker || request?.worker !== worker) return;
       this.aiWorkerVerified = true;
       const data = e.data;
       if (data.type === 'progress') {
-        this.updateTelemetryUI(data.depth, data.nodes, data.score, this.engine.turn);
-      } else if (data.type === 'result') {
-        this.updateTelemetryUI(data.depth, data.nodes, data.score, this.engine.turn);
-        if (this.aiCallback) {
-          const cb = this.aiCallback;
-          this.aiCallback = null;
-          cb(data.move);
+        if (this.isAIPositionCurrent(request.position)) {
+          this.updateTelemetryUI(data.depth, data.nodes, data.score, request.payload.turn);
         }
+      } else if (data.type === 'result') {
+        if (this.isAIPositionCurrent(request.position)) {
+          this.updateTelemetryUI(data.depth, data.nodes, data.score, request.payload.turn);
+        }
+        this.finishAIRequest(request, data.move);
       }
     };
     worker.onerror = () => {
-      const cb = this.aiCallback;
-      const reqPayload = this.lastAIPayload;
+      if (this.aiWorker !== worker) return;
+      const request = this.activeAIRequest;
       const wasBlob = Boolean(worker._isBlobWorker);
-      try { worker.terminate(); } catch (_) { }
-      if (this.aiWorker === worker) {
-        this.aiWorker = null;
-      }
+      this.disposeAIWorker(worker);
+      if (request?.worker !== worker) return;
+      clearTimeout(request.timeout);
       if (!wasBlob) {
         const blobWorker = this.createBlobAIWorker();
         if (blobWorker) {
           this.aiWorker = blobWorker;
           this.bindAIWorkerEvents(blobWorker);
-          if (cb && reqPayload) {
-            try {
-              blobWorker.postMessage(reqPayload);
-              return;
-            } catch (_) { }
-          }
-          return;
+          if (this.postAIRequest(request, blobWorker)) return;
         }
       }
-      this.aiCallback = null;
-      if (cb && reqPayload) {
-        this.runMainThreadAIFallback(reqPayload, cb);
-      }
+      this.fallbackAIRequest(request);
     };
   }
 
   initAIWorker() {
     this.aiWorker = null;
-    this.aiCallback = null;
     this.aiWorkerVerified = false;
     const isFileProtocol = true;
     if (isFileProtocol) {
@@ -244,12 +235,88 @@ class Xiangqi3DApp {
     }
   }
 
-  runMainThreadAIFallback(payload, callback) {
+  captureAIPosition() {
+    return {
+      generation: this.aiPositionGeneration,
+      engine: this.engine,
+      board: this.engine.board,
+      turn: this.engine.turn,
+      ply: this.engine.history.length,
+      replayMode: this.replayMode
+    };
+  }
+
+  isAIPositionCurrent(position) {
+    return position.generation === this.aiPositionGeneration && position.engine === this.engine &&
+      position.board === this.engine.board && position.turn === this.engine.turn &&
+      position.ply === this.engine.history.length && position.replayMode === this.replayMode;
+  }
+
+  disposeAIWorker(worker) {
+    if (this.aiWorker === worker) this.aiWorker = null;
+    worker.onmessage = null;
+    worker.onerror = null;
+    try { worker.terminate(); } catch (_) { }
+  }
+
+  cancelPendingAIMoves() {
+    this.aiPositionGeneration = (this.aiPositionGeneration || 0) + 1;
+    if (this.hintMoveTimer != null) clearTimeout(this.hintMoveTimer);
+    if (this.hintCleanupTimer != null) clearTimeout(this.hintCleanupTimer);
+    this.hintMoveTimer = this.hintCleanupTimer = null;
+    const request = this.activeAIRequest;
+    this.activeAIRequest = null;
+    if (request) {
+      clearTimeout(request.timeout);
+      if (request.worker) this.disposeAIWorker(request.worker);
+    }
+    const badge = document.getElementById('ai-thinking');
+    badge?.classList.add('hidden');
+    badge?.classList.remove('inline-flex');
+  }
+
+  finishAIRequest(request, move) {
+    if (this.activeAIRequest !== request) return;
+    clearTimeout(request.timeout);
+    this.activeAIRequest = null;
+    if (this.isAIPositionCurrent(request.position)) request.callback(move);
+  }
+
+  fallbackAIRequest(request) {
+    if (this.activeAIRequest !== request) return;
+    request.worker = null;
+    this.runMainThreadAIFallback(request.payload,
+      move => this.finishAIRequest(request, move),
+      () => this.activeAIRequest === request && this.isAIPositionCurrent(request.position));
+  }
+
+  postAIRequest(request, worker) {
+    request.worker = worker;
+    try {
+      worker.postMessage(request.payload);
+    } catch (_) {
+      this.disposeAIWorker(worker);
+      return false;
+    }
+    if (this.activeAIRequest !== request) return true;
+    const difficulty = request.payload.difficulty;
+    const timeoutMs = (difficulty === 'inferno' || difficulty === 'grandmaster_hint') ? 10000 : 5000;
+    request.timeout = setTimeout(() => {
+      if (this.aiWorker !== worker || this.activeAIRequest !== request) return;
+      this.disposeAIWorker(worker);
+      this.fallbackAIRequest(request);
+    }, timeoutMs);
+    return true;
+  }
+
+  runMainThreadAIFallback(payload, callback, isCurrent = () => true) {
     setTimeout(() => {
+      if (!isCurrent()) return;
       if (typeof window.runXiangqiAIEngine === 'function') {
         const res = window.runXiangqiAIEngine(payload, (prog) => {
-          this.updateTelemetryUI(prog.depth, prog.nodes, prog.score, payload.turn);
+          if (isCurrent()) this.updateTelemetryUI(prog.depth, prog.nodes, prog.score, payload.turn);
         });
+        if (!isCurrent()) return;
         this.updateTelemetryUI(res.depth, res.nodes, res.score, payload.turn);
         callback(res.move);
         return;
@@ -321,6 +388,7 @@ class Xiangqi3DApp {
   }
 
   requestAIMove(color, difficulty, callback) {
+    if (this.activeAIRequest) this.cancelPendingAIMoves();
     const historyMoves = this.engine.history.map(h => h.move);
     const forbiddenMoves = this.engine.getForbiddenRepetitionMoves(color);
 
@@ -364,40 +432,28 @@ class Xiangqi3DApp {
       forbiddenMoves,
       historyBoards
     };
-    this.lastAIPayload = payload;
+    const request = { position: this.captureAIPosition(), payload, callback, worker: null, timeout: null };
+    this.activeAIRequest = request;
+    if (!this.aiWorker) this.initAIWorker();
+    if (!this.aiWorker || !this.postAIRequest(request, this.aiWorker)) this.fallbackAIRequest(request);
+  }
 
-    if (!this.aiWorker) {
-      this.initAIWorker();
-    }
-    if (this.aiWorker) {
-      this.aiCallback = callback;
-      try {
-        this.aiWorker.postMessage(payload);
-        const workerAtRequest = this.aiWorker;
-        const callbackAtRequest = callback;
-        const timeoutMs = (difficulty === 'inferno' || difficulty === 'grandmaster_hint') ? 10000 : 5000;
-        setTimeout(() => {
-          if (this.aiWorker === workerAtRequest && this.aiCallback === callbackAtRequest) {
-            this.aiCallback = null;
-            try { workerAtRequest.terminate(); } catch (_) { }
-            this.aiWorker = null;
-            this.initAIWorker();
-            this.runMainThreadAIFallback(payload, callbackAtRequest);
-          }
-        }, timeoutMs);
-      } catch (_) {
-        this.aiCallback = null;
-        this.runMainThreadAIFallback(payload, callback);
-      }
-    } else {
-      this.runMainThreadAIFallback(payload, callback);
-    }
+  resolveCurrentAIMove(move) {
+    if (!move) return null;
+    const piece = this.engine.board[move.fr]?.[move.fc];
+    if (!piece || piece.color !== this.engine.turn) return null;
+    return this.engine.getLegalMoves(move.fr, move.fc).find(m => m.tr === move.tr && m.tc === move.tc) || null;
   }
 
   requestRedGrandmasterMove() {
     const side = this.engine.turn;
     if (this.isBusy || this.endgameEditor || (this.gameOver && !this.replayMode) || this.onlineRole || this.replayTrialCheckmated) return;
     if (!this.replayMode && this.gameMode !== 'pvp' && side !== RED) return;
+    if (this.activeAIRequest) this.cancelPendingAIMoves();
+    if (this.hintCleanupTimer != null) {
+      clearTimeout(this.hintCleanupTimer);
+      this.hintCleanupTimer = null;
+    }
     if (this.replayMode) {
       this.stopReplayAutoPlay?.();
     }
@@ -413,9 +469,12 @@ class Xiangqi3DApp {
     badge?.classList.add('inline-flex');
     if (label) label.textContent = '推演妙手…';
 
-    this.requestAIMove(side, 'grandmaster_hint', (move) => {
+    const hintPosition = this.captureAIPosition();
+    this.requestAIMove(side, 'grandmaster_hint', (result) => {
+      if (!this.isAIPositionCurrent(hintPosition)) return;
       badge?.classList.add('hidden');
       badge?.classList.remove('inline-flex');
+      const move = this.resolveCurrentAIMove(result);
       if (!move || (this.gameOver && !this.replayMode)) {
         this.isBusy = false;
         this.updateUI(this.engine.isInCheck(this.engine.turn));
@@ -438,17 +497,32 @@ class Xiangqi3DApp {
       this.showGrandmasterHint3D?.(move);
       this.showCenterCallout(`${notation} · ${tactic}`, side, '锦囊支招');
 
-      setTimeout(() => {
+      this.hintMoveTimer = setTimeout(() => {
+        this.hintMoveTimer = null;
+        if (!this.isAIPositionCurrent(hintPosition)) return;
         if (this.gameOver && !this.replayMode) {
           this.clearGrandmasterHint3D?.();
           this.isBusy = false;
+          return;
+        }
+        const currentMove = this.resolveCurrentAIMove(move);
+        if (!currentMove) {
+          this.clearGrandmasterHint3D?.();
+          this.isBusy = false;
+          this.updateUI(this.engine.isInCheck(this.engine.turn));
           return;
         }
         if (this.replayMode) {
           this.replayHumanColor = side;
           this.prepareReplayBranchAtCurrentStep?.(side);
         }
-        this.executeMoveAnimated(move, () => setTimeout(() => this.clearGrandmasterHint3D?.(), 800));
+        this.executeMoveAnimated(currentMove, () => {
+          const generation = this.aiPositionGeneration;
+          this.hintCleanupTimer = setTimeout(() => {
+            this.hintCleanupTimer = null;
+            if (generation === this.aiPositionGeneration) this.clearGrandmasterHint3D?.();
+          }, 800);
+        });
       }, 650);
     });
   }
@@ -474,27 +548,115 @@ class Xiangqi3DApp {
     return `${p.char || PIECE_CHARS[p.color]?.[p.type] || '子'}${col(move.fc)}${action}${target}`;
   }
 
-  updateViewportScale(animate = true) {
-    const w = Math.max(320, window.innerWidth || 1024);
-    const h = Math.max(320, window.innerHeight || 768);
+  getViewportSize() {
+    return { width: Math.max(1, window.innerWidth || 1024), height: Math.max(1, window.innerHeight || 768) };
+  }
+
+  measurePlayableFrame(w, h) {
+    const topBar = document.querySelector('header')?.getBoundingClientRect();
+    const bottomBar = document.querySelector('footer')?.getBoundingClientRect();
+    const styles = getComputedStyle(this.container);
+    const inset = edge => parseFloat(styles.getPropertyValue(`--chess-safe-${edge}`)) || 0;
+    const left = Math.min(w * 0.20, inset('left')) + 7;
+    const right = w - Math.min(w * 0.20, inset('right')) - 7;
+    const top = Math.min(h * 0.38, Math.max(inset('top'), topBar?.height ? topBar.bottom : 0)) + 7;
+    const bottom = h - Math.min(h * 0.30, Math.max(inset('bottom'), bottomBar?.height ? h - bottomBar.top : 0)) - 7;
     const aspect = w / h;
-    this.camera.aspect = aspect;
-    const isPortraitMobile = aspect < 0.85;
-    const portraitScale = isPortraitMobile ? THREE.MathUtils.clamp(0.86 / aspect, 1.0, 1.76) : 1.0;
-    this.camera.fov = aspect < 0.56 ? 48 : (isPortraitMobile ? 46 : 42);
-    this.camera.updateProjectionMatrix();
+    return {
+      width: w, height: h, left, right, top, bottom,
+      cx: (left + right) * 0.5, cy: (top + bottom) * 0.5,
+      fov: aspect < 0.56 ? 48 : (aspect < 0.85 ? 46 : 42),
+      boardTargetZ: aspect < 0.85 ? -0.18 : 0.3,
+      portraitScale: aspect < 0.85 ? THREE.MathUtils.clamp(0.86 / aspect, 1.0, 1.76) : 1.0
+    };
+  }
 
-    if (!(this.vfxAtmosphereTimer > 0) && this.camTarget) {
-      this.camTarget.z = isPortraitMobile ? -0.18 : 0.3;
+  fitCameraRadius(target, spherical, points, frame = this.playableFrame, margin = 0) {
+    if (!frame || !points?.length) return spherical.radius;
+    const focal = frame.height / (2 * Math.tan(frame.fov * Math.PI / 360));
+    const halfX = Math.max(1, (frame.right - frame.left) * 0.5 - margin) / focal;
+    const halfY = Math.max(1, (frame.bottom - frame.top) * 0.5 - margin) / focal;
+    const st = Math.sin(spherical.theta), ct = Math.cos(spherical.theta);
+    const sp = Math.sin(spherical.phi), cp = Math.cos(spherical.phi);
+    let radius = spherical.radius;
+    for (const p of points) {
+      const x = p.x - target.x, y = p.y - target.y, z = p.z - target.z;
+      const cameraX = ct * x - st * z;
+      const cameraY = -cp * st * x + sp * y - cp * ct * z;
+      const towardCamera = sp * st * x + cp * y + sp * ct * z;
+      radius = Math.max(radius, towardCamera + Math.max(0.2, Math.abs(cameraX) / halfX, Math.abs(cameraY) / halfY));
     }
+    return radius;
+  }
 
-    const baseRadius = this.basePresetRadius || 17.5;
-    this.desiredSpherical.radius = THREE.MathUtils.clamp(baseRadius * portraitScale, 9.5, 34.0);
-    if (!animate) {
-      this.camSpherical.radius = this.desiredSpherical.radius;
+  getNormalCameraRadius(spherical, frame = this.playableFrame) {
+    const base = this._viewportCameraPreset === 'top' && frame
+      ? (frame.width >= 768 ? 20.5 : 16.5)
+      : (this.basePresetRadius || 17.5);
+    if (!frame) return base;
+    // Includes the highest normal move (cannon capture) at any playable square.
+    if (!this._boardFramingPoints) {
+      const x = CELL_SIZE * 4 + 0.58;
+      const z = CELL_SIZE * 4.5 + 0.58;
+      this._boardFramingPoints = [-x, x].flatMap(px => [0, 2.95].flatMap(y => [-z, z].map(pz => ({ x: px, y, z: pz }))));
+    }
+    return this.fitCameraRadius({ x: 0, y: 0, z: frame.boardTargetZ },
+      { ...spherical, radius: base * frame.portraitScale }, this._boardFramingPoints, frame, 4);
+  }
+
+  captureViewportCamera() {
+    const spherical = { ...this.desiredSpherical };
+    const target = this.camTarget.clone();
+    const frame = this.playableFrame;
+    return {
+      spherical, target, frame,
+      relativeZoom: spherical.radius / this.getNormalCameraRadius(spherical, frame),
+      targetZOffset: target.z - (frame?.boardTargetZ ?? target.z)
+    };
+  }
+
+  getViewportCameraRestore(saved) {
+    if (saved.frame === this.playableFrame) return saved;
+    const frame = this.playableFrame;
+    const target = saved.target.clone();
+    target.z = (frame?.boardTargetZ ?? target.z) + saved.targetZOffset;
+    const spherical = { ...saved.spherical };
+    spherical.radius = this.getNormalCameraRadius(spherical, frame) * saved.relativeZoom;
+    return { spherical, target };
+  }
+
+  clampBoardZoom(radius) {
+    const baseline = this.getNormalCameraRadius(this.desiredSpherical);
+    return THREE.MathUtils.clamp(radius, Math.max(9.5, baseline * 0.52), Math.max(32, baseline * 1.4));
+  }
+
+  updateViewportScale(animate = true, resetZoom = false) {
+    const { width: w, height: h } = this.getViewportSize();
+    const previousFrame = this.playableFrame;
+    const measured = this.measurePlayableFrame(w, h);
+    const hasNewFrame = !previousFrame || Object.keys(measured).some(key => measured[key] !== previousFrame[key]);
+    const inCinematic = Boolean(this._savedCamBeforeVFX);
+    const saved = !resetZoom && previousFrame && !inCinematic ? this.captureViewportCamera() : null;
+    const frame = hasNewFrame ? measured : previousFrame;
+    this.playableFrame = frame;
+    this.camera.aspect = w / h;
+    this.camera.fov = frame.fov;
+    if (this.camera.setViewOffset) this.camera.setViewOffset(w, h, w * 0.5 - frame.cx, h * 0.5 - frame.cy, w, h);
+    else this.camera.updateProjectionMatrix();
+
+    if (!inCinematic) {
+      if (saved) {
+        const restored = this.getViewportCameraRestore(saved);
+        this.desiredSpherical.radius = restored.spherical.radius;
+        this.camTarget.copy(restored.target);
+      } else {
+        this.camTarget.z = frame.boardTargetZ;
+        this.desiredSpherical.radius = this.getNormalCameraRadius(this.desiredSpherical, frame);
+      }
+      if (!animate) this.camSpherical.radius = this.desiredSpherical.radius;
     }
     this.applyRenderQuality();
-    this.renderer.setSize(w, h);
+    if (!previousFrame || previousFrame.width !== w || previousFrame.height !== h) this.renderer.setSize(w, h);
     this.boostRenderActivity();
   }
 
@@ -561,8 +723,7 @@ class Xiangqi3DApp {
     this.scene.background = new THREE.Color(0xddece0);
     this.scene.fog = new THREE.FogExp2(0xddece0, 0.009);
 
-    const w = Math.max(320, window.innerWidth || 1024);
-    const h = Math.max(320, window.innerHeight || 768);
+    const { width: w, height: h } = this.getViewportSize();
     this.camera = new THREE.PerspectiveCamera(42, w / h, 0.1, 150);
 
     try {
@@ -605,6 +766,11 @@ class Xiangqi3DApp {
 
     this.basePresetRadius = 17.5;
     this.updateViewportScale(false);
+    if (typeof ResizeObserver !== 'undefined') {
+      const chrome = [document.querySelector('header'), document.querySelector('footer')];
+      this._viewportChromeObserver = new ResizeObserver(() => this.updateViewportScale(true));
+      chrome.filter(Boolean).forEach(el => this._viewportChromeObserver.observe(el));
+    }
   }
 
 
@@ -735,9 +901,9 @@ class Xiangqi3DApp {
       this.updateTacticalGlowState();
       this.updateUI(inCheck);
       this.showCheckmateHighlights(pattern.highlightCoords);
-      this.triggerCheckmateVFX(pattern, winner);
-      const vfxWaitMs = Math.round((this.vfxAtmosphereDuration || 6.80) * 1000) + 80;
-      setTimeout(() => { if (this.gameOver) this.showGameOverModal(winner, pattern); }, vfxWaitMs);
+      this.triggerCheckmateVFX(pattern, winner, () => {
+        if (this.gameOver) this.showGameOverModal(winner, pattern);
+      });
       return;
     }
 
@@ -793,13 +959,14 @@ class Xiangqi3DApp {
       aiBadge?.classList.add('inline-flex');
       if (aiLabel) aiLabel.textContent = this.gameMode === 'inferno' ? '宗师推演…' : 'AI 推演…';
 
-      this.requestAIMove(currentTurn, this.gameMode, (aiMove) => {
+      this.requestAIMove(currentTurn, this.gameMode, (result) => {
         aiBadge?.classList.add('hidden');
         aiBadge?.classList.remove('inline-flex');
         const stillValid = !this.replayMode
           ? !this.gameOver
           : (this.replayMode && this.replayBranchActive && !this.replayTrialCheckmated);
-        if (aiMove && stillValid) {
+        const aiMove = stillValid ? this.resolveCurrentAIMove(result) : null;
+        if (aiMove) {
           this.executeMoveAnimated(aiMove);
         } else {
           this.isBusy = false;
@@ -813,6 +980,7 @@ class Xiangqi3DApp {
   }
 
   handleBoardClick(clientX, clientY) {
+    if (this.onlineRole && !this.isOnlineInRoom()) return;
     if (window.innerWidth < 1024 && !this.capturedTrayCollapsed) {
       this.capturedTrayCollapsed = true;
       this.syncCapturedTrayVisibility();
@@ -947,6 +1115,7 @@ class Xiangqi3DApp {
 
     dom.addEventListener('contextmenu', e => e.preventDefault());
     dom.addEventListener('pointerdown', e => {
+      if (this._savedCamBeforeVFX) return;
       this.sfx.init();
       activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
       this._boardPointerActive = true;
@@ -963,6 +1132,7 @@ class Xiangqi3DApp {
     });
 
     window.addEventListener('pointermove', e => {
+      if (this._savedCamBeforeVFX) return;
       if (!activePointers.has(e.pointerId)) return;
       const prev = activePointers.get(e.pointerId);
       const dx = e.clientX - prev.x;
@@ -980,7 +1150,7 @@ class Xiangqi3DApp {
       } else if (activePointers.size === 2) {
         const curDist = getPinchDistance();
         if (lastPinchDist > 0 && curDist > 0) {
-          this.desiredSpherical.radius = THREE.MathUtils.clamp(this.desiredSpherical.radius + (lastPinchDist - curDist) * 0.045, 9.5, 32.0);
+          this.desiredSpherical.radius = this.clampBoardZoom(this.desiredSpherical.radius + (lastPinchDist - curDist) * 0.045);
         }
         lastPinchDist = curDist;
       }
@@ -1012,7 +1182,8 @@ class Xiangqi3DApp {
     });
     dom.addEventListener('wheel', e => {
       e.preventDefault();
-      this.desiredSpherical.radius = THREE.MathUtils.clamp(this.desiredSpherical.radius + e.deltaY * 0.012, 9.5, 32.0);
+      if (this._savedCamBeforeVFX) return;
+      this.desiredSpherical.radius = this.clampBoardZoom(this.desiredSpherical.radius + e.deltaY * 0.012);
       this.boostRenderActivity();
     }, { passive: false });
 
@@ -1221,9 +1392,7 @@ class Xiangqi3DApp {
       this.vfxAtmosphereTimer <= 0 &&
       this.checkmateVFXAnimations.length === 0
     ) {
-      this.clearCheckmateVFX();
-      this.clearCheckmateHighlights();
-      this.vfxAtmosphereDuration = 0;
+      this.finishCheckmateVFX();
     }
     for (let i = this.shatterParticles.length - 1; i >= 0; i--) {
       const p = this.shatterParticles[i];
@@ -1669,11 +1838,19 @@ class Xiangqi3DApp {
     }
   }
 
+  resumeGameIfNeeded(terminalOnly = false) {
+    if (this.isBusy || this.gameOver || this.endgameEditor || this.replayMode) return;
+    const turn = this.engine.turn;
+    const needsAI = !terminalOnly && !this.onlineRole && this.gameMode !== 'pvp' && turn === BLACK;
+    if (needsAI || !this.engine.hasAnyLegalMove(turn)) this.onTurnFinished();
+  }
+
   undoMove(isRemoteApproved = false) {
     if (this.replayMode) {
       this.undoMoveInReplay?.();
       return;
     }
+    if (this.onlineRole && !this.isOnlineInRoom()) return;
     if (this.isBusy || this.engine.history.length === 0) return;
     if (this.onlineRole && this.conn?.open && !isRemoteApproved) {
       if (this.pendingUndoRequest) return;
@@ -1728,6 +1905,7 @@ class Xiangqi3DApp {
     this.syncPiecesFromEngine();
     this.updateRestartButtonLabel();
     this.updateUI(this.engine.isInCheck(this.engine.turn));
+    this.resumeGameIfNeeded();
   }
 
   respondUndoRequest(approved) {
@@ -1906,8 +2084,14 @@ class Xiangqi3DApp {
     }).join('');
   }
 
-  switchScene(sceneId) {
+  switchScene(sceneId, announce = true) {
     const sc = this.sceneRegistry.find(s => s.id === sceneId) || this.sceneRegistry[0];
+    if (this._savedCamBeforeVFX) {
+      this._sceneAfterCheckmateVFX = sc.id;
+      this.toggleSceneModal(false);
+      this.updateSceneSwitcherLabel(`绝杀演出结束后切换至【${sc.name}】`);
+      return;
+    }
     this.currentSceneId = sc.id;
     this.ensureSceneEnvironment(sc.id);
     const isPark = sc.id === 'bamboo_park';
@@ -1952,14 +2136,19 @@ class Xiangqi3DApp {
         ? 'hidden md:inline-block cursor-pointer serif-cn text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-800/15 text-amber-950 border border-amber-800/25'
         : 'hidden md:inline-block cursor-pointer serif-cn text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-800/10 text-emerald-900 border border-emerald-800/15';
     }
-    const switcherBtn = document.getElementById('btn-scene-switcher');
-    if (switcherBtn) {
-      switcherBtn.title = `切换场景（当前：${sc.name}）`;
-    }
+    this.updateSceneSwitcherLabel();
 
     this.toggleSceneModal(false);
-    this.showCenterCallout(`已切换至【${sc.name}】`, RED, '雅集换景');
+    if (announce) this.showCenterCallout(`已切换至【${sc.name}】`, RED, '雅集换景');
     this.boostRenderActivity();
+  }
+
+  updateSceneSwitcherLabel(label = `切换场景（当前：${this.getActiveSceneConfig().name}）`) {
+    const button = document.getElementById('btn-scene-switcher');
+    if (!button) return;
+    button.title = label;
+    button.setAttribute('aria-label', label);
+    button.toggleAttribute('data-scene-pending', Boolean(this._sceneAfterCheckmateVFX));
   }
 
   restartStandardGame(isRemote = false) {
@@ -1979,8 +2168,8 @@ class Xiangqi3DApp {
     this.hideIllegalMovePrompt();
     this.hideAllActionModals?.();
     this.sfx.playSelect();
+    this.cancelPendingAIMoves();
     this.isBusy = false;
-    this.aiCallback = null;
     this.activeAnimations = [];
     this.closeModalOnly();
     this.toggleVFXDrawer(false);
@@ -2002,12 +2191,9 @@ class Xiangqi3DApp {
     this.setGameMode(this.onlineRole ? 'pvp' : this.gameMode);
     this.updateRestartButtonLabel();
     this.updateUI(this.engine.isInCheck(this.engine.turn));
-    if (!isRemote && this.conn?.open) {
-      this.conn.send({
-        type: 'sync_board',
-        fen: this.exportBoardToFEN(this.engine.board, this.engine.turn),
-        isCustomEndgame: true
-      });
+    this.resumeGameIfNeeded();
+    if (!isRemote && this.isRoomHost && this.isOnlineInRoom()) {
+      this.sendOnlineGameState(this.conn, 'sync_board');
     }
   }
 
@@ -2016,8 +2202,8 @@ class Xiangqi3DApp {
     this.hideIllegalMovePrompt();
     this.hideAllActionModals?.();
     this.sfx.playSelect();
+    this.cancelPendingAIMoves();
     this.isBusy = false;
-    this.aiCallback = null;
     this.activeAnimations = [];
     this.closeModalOnly();
     this.toggleVFXDrawer(false);
@@ -2039,6 +2225,7 @@ class Xiangqi3DApp {
   }
 
   cycleCameraPreset() {
+    if (this._savedCamBeforeVFX) return;
     const order = ['red', 'top', 'orbit'];
     const labels = { red: '正视', top: '俯视', orbit: '环绕' };
     const icons = { red: 'visibility', top: 'grid_on', orbit: '3d_rotation' };
@@ -2050,7 +2237,9 @@ class Xiangqi3DApp {
   }
 
   setCameraPreset(preset) {
+    if (this._savedCamBeforeVFX) return;
     this.sfx.playSelect();
+    this._viewportCameraPreset = preset;
     const baseTheta = this.onlineRole === BLACK ? Math.PI : 0;
     if (preset === 'red') {
       this.basePresetRadius = 17.5;
@@ -2063,7 +2252,7 @@ class Xiangqi3DApp {
       this.basePresetRadius = 20.5;
       this.desiredSpherical = { radius: 20.5, phi: 0.85, theta: baseTheta + 0.65 };
     }
-    this.updateViewportScale(true);
+    this.updateViewportScale(true, true);
   }
 
   checkURLParams() {
@@ -2076,16 +2265,17 @@ class Xiangqi3DApp {
     if (replay) {
       setTimeout(() => {
         if (!this.loadSharedReplayFromParam?.(replay) && fen) {
-          this.loadBoardFromFEN(fen);
+          if (this.loadBoardFromFEN(fen)) this.resumeGameIfNeeded();
         }
       }, 120);
       return;
     }
 
-    if (fen) {
-      this.loadBoardFromFEN(fen);
-      if (mode && ['pvp', 'easy', 'hard', 'inferno'].includes(mode)) {
+    if (fen && this.loadBoardFromFEN(fen, room ? { adjudicate: false } : {})) {
+      if (!room && ['pvp', 'easy', 'hard', 'inferno'].includes(mode)) {
         this.setGameMode(mode);
+      } else if (!room) {
+        this.resumeGameIfNeeded();
       }
     }
     if (room) {

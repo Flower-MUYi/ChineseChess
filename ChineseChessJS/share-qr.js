@@ -365,6 +365,14 @@ Object.assign(Xiangqi3DApp.prototype, {
   },
 
   openReplayPanel() {
+    if (this.onlineRole) {
+      this.showCenterCallout('请先退出联机房间再查看复盘', this.onlineRole);
+      return;
+    }
+    if (this.isBusy) {
+      this.showCenterCallout('请等当前走棋结束，再打开复盘', RED);
+      return;
+    }
     if (this.endgameEditor) {
       this.showCenterCallout('请先退出残局工坊再打开复盘', RED);
       return;
@@ -426,8 +434,9 @@ Object.assign(Xiangqi3DApp.prototype, {
 
   exitReplayMode(restoreBoard = true) {
     this.stopReplayAutoPlay();
+    this.cancelPendingAIMoves?.();
     this.isBusy = false;
-    this.aiCallback = null;
+    this.activeAnimations = [];
     document.getElementById('ai-thinking')?.classList.add('hidden');
     document.getElementById('ai-thinking')?.classList.remove('inline-flex');
     this.replayMode = false;
@@ -821,7 +830,8 @@ Object.assign(Xiangqi3DApp.prototype, {
     const initial = stage.replaySnapshots[0];
     if (this.endgameEditor) this.exitEndgameEditor(false);
     if (this.replayMode) this.exitReplayMode(false);
-    this.aiCallback = null;
+    this.cancelPendingAIMoves?.();
+    this.activeAnimations = [];
     this.isBusy = false;
     this.engine = stage.engine;
     this.variantMode = 'jieqi';
@@ -955,7 +965,7 @@ Object.assign(Xiangqi3DApp.prototype, {
       }
 
       const isCustom = initFen !== STANDARD_START_FEN;
-      if (!this.loadBoardFromFEN(initFen, { isCustomEndgame: isCustom, variantMode: 'xiangqi' })) return false;
+      if (!this.loadBoardFromFEN(initFen, { isCustomEndgame: isCustom, variantMode: 'xiangqi', adjudicate: false })) return false;
 
       this.initReplaySession(this.engine.board, this.engine.turn, isCustom ? 'endgame' : 'standard');
 

@@ -58,7 +58,8 @@ Object.assign(Xiangqi3DApp.prototype, {
       return;
     }
     if (this.isBusy || this.endgameEditor) return;
-    if (this.replayMode) this.exitReplayMode(false);
+    if (this.replayMode) this.exitReplayMode(true);
+    this.cancelPendingAIMoves?.();
     const currentEngine = this.engine;
     this.endgameEditorSession = {
       engine: currentEngine,
@@ -79,7 +80,6 @@ Object.assign(Xiangqi3DApp.prototype, {
     this.gameOver = false;
     this.endgameReasonText = null;
     this.isBusy = false;
-    this.aiCallback = null;
     this.selectedSquare = null;
     this.clearLegalMoveIndicators();
     this.clearCheckmateVFX();
@@ -198,12 +198,9 @@ Object.assign(Xiangqi3DApp.prototype, {
     this.setGameMode(this.onlineRole ? 'pvp' : 'inferno');
     this.updateRestartButtonLabel();
     this.updateUI(this.engine.isInCheck(this.engine.turn));
-    if (this.conn?.open) {
-      this.conn.send({
-        type: 'sync_board',
-        fen: this.exportBoardToFEN(this.engine.board, this.engine.turn),
-        isCustomEndgame: true
-      });
+    this.resumeGameIfNeeded?.();
+    if (this.isRoomHost && this.isOnlineInRoom()) {
+      this.sendOnlineGameState(this.conn, 'sync_board');
     }
   },
 
@@ -280,12 +277,15 @@ Object.assign(Xiangqi3DApp.prototype, {
     const parsed = this.parseFENToBoard(fenString);
     if (!parsed) return false;
     const { board, turn } = parsed;
-    const { isOnlineSync = false, isCustomEndgame = true, preserveReplay = false } = options;
+    const { isOnlineSync = false, isCustomEndgame = true, preserveReplay = false, adjudicate = true } = options;
 
     if (this.replayMode && !preserveReplay) {
       this.exitReplayMode(false);
     }
 
+    this.cancelPendingAIMoves?.();
+    this.isBusy = false;
+    this.activeAnimations = [];
     if (options.variantMode) this.variantMode = this.engine.variantMode = options.variantMode;
     this.engine.invalidateTacticalCache?.();
     this.editorFirstTurn = turn;
@@ -322,6 +322,7 @@ Object.assign(Xiangqi3DApp.prototype, {
     this.resetTelemetryUI?.();
     this.updateRestartButtonLabel();
     this.updateUI(this.engine.isInCheck(turn));
+    if (adjudicate && !isOnlineSync && !preserveReplay) this.resumeGameIfNeeded?.(true);
     return true;
   },
 
@@ -705,8 +706,13 @@ Object.assign(Xiangqi3DApp.prototype, {
 
         const ch = p.char || PIECE_CHARS[p.color]?.[p.type] || '?';
         if (p.isHidden) {
+          const face = customOpts.hiddenFacePreview
+            ? (p.realChar || PIECE_CHARS[p.color]?.[p.realType])
+            : null;
           ctx.save();
           ctx.translate(x, y);
+          // Keep the carved back recognizable, but quiet it under the translucent face.
+          if (face) ctx.globalAlpha = 0.18;
           ctx.strokeStyle = isRed ? '#b91c1c' : '#d4af37';
           ctx.lineWidth = 1.6;
           ctx.beginPath();
@@ -727,24 +733,34 @@ Object.assign(Xiangqi3DApp.prototype, {
           ctx.arc(0, 0, 5.5, 0, Math.PI * 2);
           ctx.fill();
           ctx.restore();
-          // Paint a translucent REAL face on the back only in the requested poster tier.
-          if (customOpts.hiddenFacePreview) {
-            const face = p.realChar || PIECE_CHARS[p.color]?.[p.realType];
-            if (face) {
-              ctx.save();
-              ctx.globalAlpha = 0.55;
-              const color = isRed ? '#861515' : '#fff0ba';
-              if (typeof drawCalligraphicGlyph === 'function') {
-                drawCalligraphicGlyph(ctx, face, x, y, 42, { fillStyle: color });
-              } else {
-                ctx.fillStyle = color;
-                ctx.font = 'bold 42px serif';
-                ctx.textAlign = 'center';
-                ctx.textBaseline = 'middle';
-                ctx.fillText(face, x, y);
-              }
-              ctx.restore();
+          if (face) {
+            ctx.save();
+            // A feathered matte separates the glyph from the low-contrast ornament.
+            const matte = ctx.createRadialGradient(x, y, 15, x, y, 30);
+            matte.addColorStop(0, isRed ? 'rgba(255,250,233,0.88)' : 'rgba(8,17,34,0.88)');
+            matte.addColorStop(1, isRed ? 'rgba(255,250,233,0)' : 'rgba(8,17,34,0)');
+            ctx.beginPath();
+            ctx.arc(x, y, 30, 0, Math.PI * 2);
+            ctx.fillStyle = matte;
+            ctx.fill();
+
+            ctx.globalAlpha = 0.82;
+            const color = isRed ? '#76151a' : '#fff1bc';
+            const outline = isRed ? '#fff8e6' : '#030712';
+            if (typeof drawCalligraphicGlyph === 'function') {
+              drawCalligraphicGlyph(ctx, face, x, y, 42,
+                { fillStyle: color, strokeStyle: outline, lineWidth: 1.5 });
+            } else {
+              ctx.fillStyle = color;
+              ctx.strokeStyle = outline;
+              ctx.lineWidth = 1.5;
+              ctx.font = 'bold 42px serif';
+              ctx.textAlign = 'center';
+              ctx.textBaseline = 'middle';
+              ctx.strokeText(face, x, y);
+              ctx.fillText(face, x, y);
             }
+            ctx.restore();
           }
         } else if (typeof drawCalligraphicGlyph === 'function') {
           if (isRed) {
@@ -1341,7 +1357,7 @@ Object.assign(Xiangqi3DApp.prototype, {
       const fen = url.searchParams.get('fen');
       const mode = url.searchParams.get('mode');
       if (room) {
-        if (fen) this.loadBoardFromFEN(fen);
+        if (fen) this.loadBoardFromFEN(fen, { adjudicate: false });
         this.joinOnlineRoom(room.trim().toUpperCase());
         this.showCenterCallout('扫码成功 · 正在加入房间', RED);
         return;
@@ -1362,7 +1378,8 @@ Object.assign(Xiangqi3DApp.prototype, {
           return;
         }
         if (this.loadBoardFromFEN(fen)) {
-          if (mode) this.setGameMode(mode);
+          if (['pvp', 'easy', 'hard', 'inferno'].includes(mode)) this.setGameMode(mode);
+          else this.resumeGameIfNeeded?.();
           this.showCenterCallout('扫码成功 · 残局已加载', RED);
         }
         return;
@@ -1378,7 +1395,10 @@ Object.assign(Xiangqi3DApp.prototype, {
         this.showCenterCallout('请先退出联机房间再加载残局', RED);
         return;
       }
-      if (this.loadBoardFromFEN(text)) this.showCenterCallout('残局已加载', RED);
+      if (this.loadBoardFromFEN(text)) {
+        this.resumeGameIfNeeded?.();
+        this.showCenterCallout('残局已加载', RED);
+      }
       return;
     }
     this.showIllegalMovePrompt({ icon: 'qr_code', title: '无法识别的二维码', message: '请扫描本游戏的房间邀请码、残局战帖或复盘二维码。' }, 2500);

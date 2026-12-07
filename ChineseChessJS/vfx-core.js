@@ -64,14 +64,17 @@ Object.assign(Xiangqi3DApp.prototype, {
       canvas.className = 'pointer-events-none fixed inset-0 z-30 hidden';
       document.body.appendChild(canvas);
     }
-    canvas.style.zIndex = '28';
+    // Mask the stage, not the still-usable toolbars and controls.
+    canvas.style.zIndex = '18';
     canvas.style.pointerEvents = 'none';
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    const w = Math.max(320, window.innerWidth || 1024);
-    const h = Math.max(320, window.innerHeight || 768);
-    if (canvas.width !== Math.floor(w * dpr) || canvas.height !== Math.floor(h * dpr)) {
-      canvas.width = Math.floor(w * dpr);
-      canvas.height = Math.floor(h * dpr);
+    const dpr = Math.min(window.devicePixelRatio || 1, this.lowPowerMode ? 1.25 : 2);
+    const w = this.playableFrame?.width || window.innerWidth || 1024;
+    const h = this.playableFrame?.height || window.innerHeight || 768;
+    const pxW = Math.max(1, Math.floor(w * dpr));
+    const pxH = Math.max(1, Math.floor(h * dpr));
+    if (canvas.width !== pxW) canvas.width = pxW;
+    if (canvas.height !== pxH) canvas.height = pxH;
+    if (canvas.style.width !== `${w}px` || canvas.style.height !== `${h}px`) {
       canvas.style.width = `${w}px`;
       canvas.style.height = `${h}px`;
     }
@@ -86,6 +89,16 @@ Object.assign(Xiangqi3DApp.prototype, {
       x: (v.x * 0.5 + 0.5) * w,
       y: (-v.y * 0.5 + 0.5) * h
     };
+  },
+
+  cinematicFramingBox(at, halfWidth, halfHeight, halfDepth) {
+    return [-halfWidth, halfWidth].flatMap(x => [-halfHeight, halfHeight].flatMap(y =>
+      [-halfDepth, halfDepth].map(z => ({ x: at.x + x, y: at.y + y, z: at.z + z }))));
+  },
+
+  getCinematicCutAlpha(p, start, opaqueFrom, opaqueUntil, end) {
+    const smooth = t => { const x = Math.max(0, Math.min(1, t)); return x * x * (3 - 2 * x); };
+    return smooth((p - start) / (opaqueFrom - start)) * (1 - smooth((p - opaqueUntil) / (end - opaqueUntil)));
   },
 
   /**
@@ -628,6 +641,10 @@ Object.assign(Xiangqi3DApp.prototype, {
   },
 
   clearCheckmateVFX() {
+    this._onCheckmateVFXComplete = null;
+    const hadSceneQueued = Boolean(this._sceneAfterCheckmateVFX);
+    this._sceneAfterCheckmateVFX = null;
+    if (hadSceneQueued) this.updateSceneSwitcherLabel();
     this.sfx?.stopAllVFXSounds?.();
     this._vfxCustomColorGrading = false;
     this.restoreOriginalWorldSnapshot();
@@ -656,8 +673,9 @@ Object.assign(Xiangqi3DApp.prototype, {
       this._activeCheckerBasePos = null;
     }
     if (this._savedCamBeforeVFX) {
-      this.desiredSpherical = { ...this._savedCamBeforeVFX.spherical };
-      this.camTarget.copy(this._savedCamBeforeVFX.target);
+      const restored = this.getViewportCameraRestore(this._savedCamBeforeVFX);
+      this.desiredSpherical = { ...restored.spherical };
+      this.camTarget.copy(restored.target);
       this._savedCamBeforeVFX = null;
     }
     const fxCanvas = document.getElementById('checkmate-fx-canvas');
@@ -701,6 +719,14 @@ Object.assign(Xiangqi3DApp.prototype, {
       this.hemiLight.groundColor.setHex(sc.hemiGround || 0x5c7a58);
       this.hemiLight.intensity = sc.hemiIntensity || 0.62;
     }
+  },
+
+  finishCheckmateVFX() {
+    const onComplete = this._onCheckmateVFXComplete;
+    const sceneId = this._sceneAfterCheckmateVFX;
+    this.clearCheckmateVFX();
+    if (sceneId) this.switchScene(sceneId, !onComplete);
+    onComplete?.();
   },
 
   toggleVFXDrawer(forceState) {
@@ -905,7 +931,7 @@ Object.assign(Xiangqi3DApp.prototype, {
     ctx.restore();
   },
 
-  drawImperialBrushTitle(ctx, cx, cy, text, fontSize, slamScale = 1, alpha = 1, subText = '', accentColor = '#f59e0b', colorPhase = 1) {
+  drawImperialBrushTitle(ctx, cx, cy, text, fontSize, slamScale = 1, alpha = 1, subText = '', accentColor = '#f59e0b', colorPhase = 1, maxInkWidth = Infinity) {
     if (alpha <= 0.01) return;
     ctx.save();
     ctx.globalAlpha = alpha;
@@ -992,7 +1018,8 @@ Object.assign(Xiangqi3DApp.prototype, {
       ctx.fillStyle = '#fef3c7';
       ctx.shadowColor = '#000000';
       ctx.shadowBlur = 10;
-      ctx.fillText(`◆ ${subText} ◆`, 0, fontSize * 0.78, Math.max(220, glowW * 0.92));
+      const subtitleWidth = Math.min(Math.max(220, glowW * 0.92), maxInkWidth / slamScale);
+      ctx.fillText(`◆ ${subText} ◆`, 0, fontSize * 0.78, subtitleWidth);
     }
     ctx.restore();
   },
@@ -1113,8 +1140,9 @@ Object.assign(Xiangqi3DApp.prototype, {
     return { p: clamped, rate: 1.0 };
   },
 
-  triggerCheckmateVFX(pattern, winnerColor) {
+  triggerCheckmateVFX(pattern, winnerColor, onComplete = null) {
     this.clearCheckmateVFX();
+    this._onCheckmateVFXComplete = onComplete;
     if (pattern && Array.isArray(pattern.highlightCoords) && pattern.highlightCoords.length > 0) {
       this.showCheckmateHighlights(pattern.highlightCoords);
     }
@@ -1195,14 +1223,11 @@ Object.assign(Xiangqi3DApp.prototype, {
 
     const kingItem = this._activeCheckerMeshes.find(x => x.isKing) || null;
 
-    this._savedCamBeforeVFX = {
-      spherical: { ...this.desiredSpherical },
-      target: this.camTarget.clone()
-    };
+    this._savedCamBeforeVFX = this.captureViewportCamera();
 
     const getMobileVFXScale = () => {
-      const vw = Math.max(320, window.innerWidth || 1024);
-      const vh = Math.max(320, window.innerHeight || 768);
+      const vw = this.playableFrame?.width || window.innerWidth || 1024;
+      const vh = this.playableFrame?.height || window.innerHeight || 768;
       const aspect = vw / vh;
       if (aspect < 0.92) {
         return THREE.MathUtils.clamp(0.96 / Math.max(0.42, aspect), 1.32, 1.96);
@@ -1228,8 +1253,9 @@ Object.assign(Xiangqi3DApp.prototype, {
       onStage1Update: null,
       cgSceneWeight: 0,
       whiteoutAlpha: 0,
-      setCameraOverride(targetVec, radius, phi, thetaOffset = 0, allowHighPhi = false, instant = false) {
-        this.cameraOverride = { targetVec, radius, phi, thetaOffset, allowHighPhi, instant };
+      cutCoverAlpha: 0,
+      setCameraOverride(targetVec, radius, phi, thetaOffset = 0, allowHighPhi = false, instant = false, framing = null) {
+        this.cameraOverride = { targetVec, radius, phi, thetaOffset, allowHighPhi, instant, framing };
       },
       setSceneTransition: (cgWeight) => {
         vfxContext.cgSceneWeight = Math.max(0, Math.min(1, cgWeight));
@@ -1321,6 +1347,9 @@ Object.assign(Xiangqi3DApp.prototype, {
 
     let stage2Triggered = false;
     let stage3Triggered = false;
+    let returnFromPose = null;
+    const chessFocusPoints = [kPos, cPos].flatMap(at => this.cinematicFramingBox(
+      { x: at.x, y: 0.45, z: at.z }, 0.58, 0.53, 0.58));
 
     const { canvas: fxCanvas } = this.ensureCheckmateFXCanvas();
     fxCanvas.classList.remove('hidden');
@@ -1364,6 +1393,7 @@ Object.assign(Xiangqi3DApp.prototype, {
         if (sec < STAGE1_END) {
           const p1 = sec / STAGE1_END;
           const ease1 = 1 - Math.pow(1 - p1, 3);
+          const previous = this.getViewportCameraRestore(this._savedCamBeforeVFX);
 
           if (updateCustom3D && updateCustom3D.spectacleGroup) {
             updateCustom3D.spectacleGroup.visible = false;
@@ -1374,15 +1404,16 @@ Object.assign(Xiangqi3DApp.prototype, {
 
           const targetFocusFactor = isMobileView ? 0.68 : 0.90;
           this.camTarget.set(
-            THREE.MathUtils.lerp(0, focusX, ease1 * targetFocusFactor),
-            THREE.MathUtils.lerp(0, 0.45, ease1),
-            THREE.MathUtils.lerp(0.3, focusZ, ease1 * targetFocusFactor)
+            THREE.MathUtils.lerp(previous.target.x, focusX, ease1 * targetFocusFactor),
+            THREE.MathUtils.lerp(previous.target.y, 0.45, ease1),
+            THREE.MathUtils.lerp(previous.target.z, focusZ, ease1 * targetFocusFactor)
           );
           const stage1Radius = 11.2 * mobileScale;
           const stage1Phi = isMobileView ? 0.86 : 0.96;
-          this.desiredSpherical.radius = THREE.MathUtils.lerp(this._savedCamBeforeVFX.spherical.radius, stage1Radius, ease1);
-          this.desiredSpherical.phi = THREE.MathUtils.lerp(this._savedCamBeforeVFX.spherical.phi, stage1Phi, ease1);
+          this.desiredSpherical.radius = THREE.MathUtils.lerp(previous.spherical.radius, stage1Radius, ease1);
+          this.desiredSpherical.phi = THREE.MathUtils.lerp(previous.spherical.phi, stage1Phi, ease1);
           this.desiredSpherical.theta = baseTheta + ease1 * 0.14;
+          this.desiredSpherical.radius = this.fitCameraRadius(this.camTarget, this.desiredSpherical, chessFocusPoints, this.playableFrame, 6);
 
           this._activeCheckerMeshes.forEach((item, idx) => {
             if (!item.mesh) return;
@@ -1410,6 +1441,7 @@ Object.assign(Xiangqi3DApp.prototype, {
           }
 
           vfxContext.cameraOverride = null;
+          vfxContext.cutCoverAlpha = 0;
           this._activeCheckerMeshes.forEach(it => { it.customDriven = false; });
 
           const enterT = Math.min(1, rawP2 / 0.08);
@@ -1428,6 +1460,15 @@ Object.assign(Xiangqi3DApp.prototype, {
               ? Math.min(0.96, ov.phi * 0.94)
               : ov.phi;
             this.desiredSpherical.theta = baseTheta + (ov.thetaOffset || 0);
+            const frame = this.playableFrame;
+            const compactFrame = frame && ((frame.right - frame.left) < 500 || (frame.bottom - frame.top) < 380);
+            const framing = ov.framing ?? (compactFrame ? {
+              points: this.cinematicFramingBox(ov.targetVec, 2.0, 1.65, 1.45)
+            } : null);
+            if (framing?.points?.length) {
+              const fitted = this.fitCameraRadius(this.camTarget, this.desiredSpherical, framing.points, frame, 6);
+              this.desiredSpherical.radius = THREE.MathUtils.lerp(this.desiredSpherical.radius, fitted, framing.weight ?? 1);
+            }
             if (ov.instant && this.camSpherical) {
               this.camSpherical.radius = this.desiredSpherical.radius;
               this.camSpherical.phi = this.desiredSpherical.phi;
@@ -1439,6 +1480,7 @@ Object.assign(Xiangqi3DApp.prototype, {
             this.desiredSpherical.radius = (10.4 + Math.sin(p2 * Math.PI) * 0.85) * mobileScale;
             this.desiredSpherical.phi = (isMobileView ? 0.86 : 0.96) + Math.cos(p2 * Math.PI) * 0.06;
             this.desiredSpherical.theta = baseTheta + 0.16 + Math.sin(p2 * Math.PI * 1.5) * 0.24;
+            this.desiredSpherical.radius = this.fitCameraRadius(this.camTarget, this.desiredSpherical, chessFocusPoints, this.playableFrame, 6);
           }
 
           // 若当前帧存在全白强光转场 (如天地炮熔岩球触地全白过渡)，在 2D 顶层绘制柔和渐变全白遮罩
@@ -1447,6 +1489,10 @@ Object.assign(Xiangqi3DApp.prototype, {
             ctx.fillStyle = `rgba(255, 253, 248, ${Math.min(1, vfxContext.whiteoutAlpha)})`;
             ctx.fillRect(0, 0, w, h);
             ctx.restore();
+          }
+          if (vfxContext.cutCoverAlpha > 0.01) {
+            ctx.fillStyle = `rgba(24, 12, 9, ${vfxContext.cutCoverAlpha})`;
+            ctx.fillRect(0, 0, w, h);
           }
 
           const bw = 1 - (vfxContext.cgSceneWeight || 0);
@@ -1487,6 +1533,7 @@ Object.assign(Xiangqi3DApp.prototype, {
           const ease3 = 1 - Math.pow(1 - p3, 3);
           if (!stage3Triggered) {
             stage3Triggered = true;
+            returnFromPose = { spherical: { ...this.desiredSpherical }, target: this.camTarget.clone() };
             this.triggerScreenFlash();
             this.cameraShake = 0.40;
             this.sfx?.playVictorySeal?.(0);
@@ -1527,10 +1574,12 @@ Object.assign(Xiangqi3DApp.prototype, {
             });
           }
 
-          this.camTarget.lerpVectors(this.camTarget, this._savedCamBeforeVFX.target, ease3 * 0.45);
-          this.desiredSpherical.radius = THREE.MathUtils.lerp(11.0 * mobileScale, this._savedCamBeforeVFX.spherical.radius, ease3);
-          this.desiredSpherical.phi = THREE.MathUtils.lerp(isMobileView ? 0.84 : 0.92, this._savedCamBeforeVFX.spherical.phi, ease3);
-          this.desiredSpherical.theta = THREE.MathUtils.lerp(this.desiredSpherical.theta, this._savedCamBeforeVFX.spherical.theta, ease3);
+          const restored = this.getViewportCameraRestore(this._savedCamBeforeVFX);
+          this.camTarget.lerpVectors(returnFromPose.target, restored.target, ease3);
+          this.desiredSpherical.radius = THREE.MathUtils.lerp(returnFromPose.spherical.radius, restored.spherical.radius, ease3);
+          this.desiredSpherical.phi = THREE.MathUtils.lerp(returnFromPose.spherical.phi, restored.spherical.phi, ease3);
+          const relativeTheta = restored.spherical.theta - returnFromPose.spherical.theta;
+          this.desiredSpherical.theta = returnFromPose.spherical.theta + Math.atan2(Math.sin(relativeTheta), Math.cos(relativeTheta)) * ease3;
 
           if (updateCustom3D) {
             if (fade3D <= 0.01 && updateCustom3D.spectacleGroup) {
@@ -1580,8 +1629,11 @@ Object.assign(Xiangqi3DApp.prototype, {
   },
 
   renderImperialFinalJueshaSeal2D(ctx, w, h, p3, stampTitle, subBannerText, sparks2D, vfxType = '', atmos = null) {
-    const cx = w * 0.5;
-    const cy = h * 0.48;
+    const frame = this.playableFrame;
+    const cx = frame?.cx ?? w * 0.5;
+    const cy = frame?.cy ?? h * 0.48;
+    const safeWidth = frame ? frame.right - frame.left : w;
+    const safeHeight = frame ? frame.bottom - frame.top : h;
     const fadeOut = p3 > 0.72 ? Math.max(0, 1 - (p3 - 0.72) / 0.28) : 1.0;
     if (fadeOut <= 0.01) return;
 
@@ -1616,10 +1668,13 @@ Object.assign(Xiangqi3DApp.prototype, {
     const slamScale = slamT < 1
       ? THREE.MathUtils.lerp(2.45, 0.96, slamT * slamT)
       : 1.0 + Math.sin((p3 - 0.16) * 18) * 0.018;
-    const bigFontSize = Math.round(Math.min(w * 0.19, h * 0.14, 118));
+    const peakScale = 2.45;
+    const bigFontSize = Math.max(1, Math.floor(Math.min(w * 0.19, h * 0.14, 118,
+      (safeWidth - 20) / (2.12 * peakScale), (safeHeight - 12) / (1.76 * peakScale))));
     const finalText = '绝杀';
     const caption = stampTitle && stampTitle !== '绝杀' ? `${stampTitle} · ${subBannerText}` : subBannerText;
-    this.drawImperialBrushTitle(ctx, cx, cy, finalText, bigFontSize, slamScale, fadeOut, caption, prof.accent || '#f59e0b', 1.0);
+    this.drawImperialBrushTitle(ctx, cx, cy, finalText, bigFontSize, slamScale, fadeOut, caption,
+      prof.accent || '#f59e0b', 1.0, Math.max(1, safeWidth - 16));
 
     ctx.restore();
   },

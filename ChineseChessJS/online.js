@@ -1,3 +1,5 @@
+const ONLINE_GAME_PROTOCOL = 2;
+
 Object.assign(Xiangqi3DApp.prototype, {
 
   /**
@@ -67,7 +69,133 @@ Object.assign(Xiangqi3DApp.prototype, {
   },
 
   isOnlineInRoom() {
-    return Boolean(this.onlineRole && (this.isOnlineConnected || this.conn?.open));
+    return Boolean(this.onlineRole && this.isOnlineConnected && this.conn?.open);
+  },
+
+  prepareOnlineSession() {
+    if (this.endgameEditor) this.exitEndgameEditor(false);
+    if (this.replayMode) this.exitReplayMode(true);
+    this.cancelPendingAIMoves?.();
+    this.isBusy = false;
+    this.activeAnimations = [];
+    this.selectedSquare = null;
+    this.clearLegalMoveIndicators();
+    this.syncPiecesFromEngine();
+    this.setGameMode('pvp');
+  },
+
+  exportOnlineGameState() {
+    const initial = this.replaySnapshots?.[0];
+    const history = this.engine.history;
+    if (!initial?.board && history.length) throw new Error('缺少棋局起点');
+    return {
+      variant: this.engine.variantMode,
+      initialBoard: encodeJieqiBoard(initial?.board || this.engine.board),
+      initialTurn: initial?.turn || this.engine.turn,
+      currentBoard: encodeJieqiBoard(this.engine.board),
+      turn: this.engine.turn,
+      moves: encodeMovesToBase64Url(history.map(entry => entry.move)),
+      isCustom: Boolean(this.customEndgameSnapshot),
+      gameOver: Boolean(this.gameOver),
+      outcome: this.gameOver && this.replayOutcome ? {
+        winnerColor: this.replayOutcome.winnerColor, title: this.replayOutcome.title
+      } : null,
+      endgameReason: this.gameOver ? this.endgameReasonText || null : null
+    };
+  },
+
+  importOnlineGameState(state) {
+    // Rebuild on a temporary engine; a failed sync never overwrites the current match.
+    if (!state || !['xiangqi', 'jieqi'].includes(state.variant) ||
+        ![RED, BLACK].includes(state.initialTurn) || ![RED, BLACK].includes(state.turn) ||
+        typeof state.initialBoard !== 'string' || typeof state.currentBoard !== 'string' ||
+        typeof state.moves !== 'string' || state.moves.length > 24000 || !/^[\w-]*$/.test(state.moves)) return false;
+    const stage = Object.create(this);
+    try {
+      stage.engine = new XiangqiEngine();
+      stage.replayMode = false;
+      stage.engine.variantMode = state.variant;
+      stage.engine.board = decodeJieqiBoard(state.initialBoard, stage.engine);
+      if (state.variant === 'xiangqi' && stage.engine.board.some(row => row.some(p => p?.isHidden))) return false;
+      stage.engine.turn = state.initialTurn;
+      stage.engine.clearCapturesAndHistory();
+      stage.initReplaySession(stage.engine.board, stage.engine.turn, state.isCustom ? 'endgame' : state.variant === 'jieqi' ? 'jieqi' : 'standard');
+      const moves = decodeMovesFromBase64Url(state.moves);
+      if (encodeMovesToBase64Url(moves) !== state.moves) return false;
+      for (const move of moves) {
+        const piece = stage.engine.board[move.fr]?.[move.fc];
+        if (!piece || piece.color !== stage.engine.turn ||
+            !stage.engine.getLegalMoves(move.fr, move.fc).some(m => m.tr === move.tr && m.tc === move.tc)) return false;
+        const notation = stage.formatChineseMoveNotation(move);
+        const mover = stage.engine.turn;
+        const { actionTag } = stage.engine.makeMove(move);
+        stage.recordReplayStep(move, notation, mover, actionTag);
+      }
+      if (stage.engine.turn !== state.turn || encodeJieqiBoard(stage.engine.board) !== state.currentBoard) return false;
+      if (state.gameOver && [RED, BLACK, 'draw'].includes(state.outcome?.winnerColor)) {
+        stage.recordReplayOutcome(state.outcome.winnerColor,
+          typeof state.outcome.title === 'string' ? state.outcome.title.slice(0, 80) : '终局');
+      }
+    } catch (_) {
+      return false;
+    }
+
+    if (this.endgameEditor) this.exitEndgameEditor(false);
+    if (this.replayMode) this.exitReplayMode(false);
+    this.cancelPendingAIMoves?.();
+    this.isBusy = false;
+    this.activeAnimations = [];
+    this.selectedSquare = null;
+    this.legalMovesForSelected = [];
+    this.clearAllTransientVFX?.(true);
+    this.clearLegalMoveIndicators();
+    this.clearCheckmateVFX();
+    this.clearCheckmateHighlights();
+    this.hideCycleWarningBanner?.();
+    this.hideIllegalMovePrompt?.();
+    this.closeModalOnly();
+    this.clearOnlineRequests();
+    this.engine = stage.engine;
+    this.variantMode = this.engine.variantMode;
+    this.editorFirstTurn = state.initialTurn;
+    this.customEndgameSnapshot = state.isCustom ? this.cloneBoardMatrix(stage.replaySnapshots[0].board) : null;
+    this.replaySourceType = stage.replaySourceType;
+    this.replayVariantMode = stage.replayVariantMode;
+    this.replayInitialFEN = stage.replayInitialFEN;
+    this.replaySnapshots = stage.replaySnapshots;
+    this.replayMoves = stage.replayMoves;
+    this.replayOutcome = stage.replayOutcome;
+    this.replayStepIndex = 0;
+    this.gameOver = Boolean(state.gameOver);
+    this.endgameReasonText = this.gameOver
+      ? (typeof state.endgameReason === 'string' && state.endgameReason.slice(0, 120) || this.replayOutcome?.title || null)
+      : null;
+    const move = this.engine.history.at(-1)?.move;
+    this.setLastMoveMarkers?.(move?.fr, move?.fc, move?.tr, move?.tc);
+    this.syncPiecesFromEngine();
+    this.resetTelemetryUI?.();
+    return true;
+  },
+
+  clearOnlineRequests() {
+    this.pendingRematchRequest = false;
+    this.pendingDrawRequest = false;
+    this.pendingUndoRequest = false;
+    this.incomingRematchIsPlayAgain = false;
+    clearTimeout(this.rematchRequestTimeout);
+    clearTimeout(this.drawRequestTimeout);
+    clearTimeout(this.undoRequestTimeout);
+    this.hideAllActionModals();
+  },
+
+  sendOnlineGameState(conn, type, details = {}) {
+    try {
+      conn.send({ type, protocol: ONLINE_GAME_PROTOCOL, ...details, state: this.exportOnlineGameState() });
+      return true;
+    } catch (_) {
+      this.updateOnlineStatusUI('无法同步棋局，请重新连接房间', false);
+      return false;
+    }
   },
 
   hideAllActionModals() {
@@ -242,25 +370,25 @@ Object.assign(Xiangqi3DApp.prototype, {
     if (!this.conn?.open) return;
     const isPlayAgain = Boolean(this.incomingRematchIsPlayAgain || this.gameOver);
     const actionLabel = isPlayAgain ? '再来一局' : '重新对局';
-    this.conn.send({ type: accepted ? 'rematch_accept' : 'rematch_reject', isPlayAgain });
-    if (accepted) {
+    if (!this.isOnlineInRoom()) return;
+    if (accepted && this.isRoomHost) {
       this.resetOnlineGameBoard();
-      this.showCenterCallout(`已同意${actionLabel} · 棋盘重置`, this.onlineRole || RED);
+      if (this.sendOnlineGameState(this.conn, 'sync_board', { rematch: true, isPlayAgain })) {
+        this.showCenterCallout('已同意' + actionLabel + ' · 棋盘重置', this.onlineRole || RED);
+      }
+    } else if (accepted) {
+      // The guest waits for the one authoritative new board/deal from the host.
+      this.conn.send({ type: 'rematch_accept', isPlayAgain });
     } else {
+      this.conn.send({ type: 'rematch_reject', isPlayAgain });
       this.sfx.playSelect();
       this.showCenterCallout(`已拒绝${actionLabel}`, this.onlineRole || RED);
     }
   },
 
   resetOnlineGameBoard() {
-    this.pendingRematchRequest = false;
-    this.pendingDrawRequest = false;
-    this.pendingUndoRequest = false;
+    this.clearOnlineRequests();
     this.endgameReasonText = null;
-    clearTimeout(this.rematchRequestTimeout);
-    clearTimeout(this.drawRequestTimeout);
-    clearTimeout(this.undoRequestTimeout);
-    this.hideAllActionModals();
     this.closeModalOnly();
 
     if (this.customEndgameSnapshot) {
@@ -356,6 +484,7 @@ Object.assign(Xiangqi3DApp.prototype, {
     this.isOnlineConnected = false;
     const selectedSide = document.querySelector('input[name="room-side"]:checked')?.value || 'red';
     this.onlineRole = selectedSide === 'black' ? BLACK : RED;
+    this.prepareOnlineSession();
     const codeEl = document.getElementById('my-room-code');
     if (codeEl) codeEl.textContent = code;
     this.updateOnlineStatusUI('正在通过安全中转获取联机节点…', false);
@@ -371,18 +500,24 @@ Object.assign(Xiangqi3DApp.prototype, {
         config: { iceServers }
       });
       this.peer.on('open', () => {
+        if (this._onlineSessionToken !== sessionToken) return;
         const inviteUrl = new URL(window.location.href);
-        inviteUrl.searchParams.delete('replay');
+        for (const key of ['replay', 'fen', 'mode']) inviteUrl.searchParams.delete(key);
         inviteUrl.searchParams.set('room', code);
         this.inviteLink = inviteUrl.toString();
         this.renderInviteQRCode(this.inviteLink);
         this.updateOnlineStatusUI(`房间 ${code} 已创建，等待好友加入`, false);
       });
       this.peer.on('connection', conn => {
+        if (this._onlineSessionToken !== sessionToken || this.conn?.open) {
+          conn.close();
+          return;
+        }
         this.conn = conn;
         this.setupPeerConnection();
       });
       this.peer.on('error', err => {
+        if (this._onlineSessionToken !== sessionToken) return;
         const messages = {
           'unavailable-id': '房间号冲突，请重新创建房间',
           'peer-unavailable': '找不到该房间，请确认房间号仍有效',
@@ -411,10 +546,10 @@ Object.assign(Xiangqi3DApp.prototype, {
     this.isRoomHost = false;
     this.isOnlineConnected = false;
     this.onlineRole = BLACK;
+    this.prepareOnlineSession();
     const roomEl = document.getElementById('my-room-code');
     if (roomEl) roomEl.textContent = code;
     this.toggleOnlineModal(false);
-    this.setGameMode('pvp');
     this.desiredSpherical.theta = Math.PI;
     this.updatePiecesOrientation();
     this.updateRestartButtonLabel();
@@ -429,11 +564,13 @@ Object.assign(Xiangqi3DApp.prototype, {
         config: { iceServers }
       });
       this.peer.on('open', () => {
+        if (this._onlineSessionToken !== sessionToken) return;
         this.updateOnlineStatusUI(`正在连接房间 ${code}…`, false);
         this.conn = this.peer.connect(`xq3d-room-${code}`, { reliable: true, serialization: 'json' });
         this.setupPeerConnection();
       });
       this.peer.on('error', err => {
+        if (this._onlineSessionToken !== sessionToken) return;
         const messages = {
           'peer-unavailable': '房间不存在或创建者已离线，请让好友重新创建房间',
           'network': '联机服务器连接失败，请检查网络后重试',
@@ -449,65 +586,70 @@ Object.assign(Xiangqi3DApp.prototype, {
   },
 
   setupPeerConnection() {
-    if (!this.conn) return;
-    this.conn.on('open', () => {
-      this.isOnlineConnected = true;
+    const conn = this.conn;
+    if (!conn) return;
+    const isCurrent = () => this.conn === conn;
+    const markConnected = () => {
+      this.updateOnlineStatusUI('已连入房间 ' + this.roomCode + '（' + (this.onlineRole === RED ? '红方' : '黑方') + '）', true);
       this.setGameMode('pvp');
-      this.updateOnlineStatusUI(`已连入房间 ${this.roomCode}（${this.onlineRole === RED ? '红方' : '黑方'}）`, true);
+      this.updatePiecesOrientation();
       this.toggleOnlineModal(false);
-
-      if (this.isRoomHost) {
-        this.conn.send({
-          type: 'host_init',
-          hostRole: this.onlineRole === RED ? 'red' : 'black',
-          fen: this.exportBoardToFEN(),
-          isCustomEndgame: Boolean(this.customEndgameSnapshot)
-        });
-      } else {
-        this.conn.send({ type: 'guest_ready' });
-      }
-      this.updateRestartButtonLabel();
+      this.updateUI(this.engine.isInCheck(this.engine.turn));
+    };
+    let rejected = false;
+    const rejectSync = notice => {
+      rejected = true;
+      this.clearOnlineRequests();
+      this.updateOnlineStatusUI(notice, false);
+      this.showCenterCallout(notice, this.onlineRole || RED);
+      conn.close?.();
+    };
+    conn.on('open', () => {
+      if (!isCurrent() || this.isOnlineInRoom()) return;
+      this.updateOnlineStatusUI('已连接，正在同步棋局…', false);
+      if (!this.isRoomHost) conn.send({ type: 'guest_ready', protocol: ONLINE_GAME_PROTOCOL });
+    });
+    conn.on('error', err => {
+      if (isCurrent() && !rejected) this.updateOnlineStatusUI('连接异常：' + (err?.type || '请重新连接'), false);
+    });
+    conn.on('close', () => {
+      if (!isCurrent() || rejected) return;
+      this.clearOnlineRequests();
+      this.updateOnlineStatusUI('好友连接已断开，重新连入后可继续', false);
       this.updateUI(this.engine.isInCheck(this.engine.turn));
     });
-    this.conn.on('error', err => {
-      this.updateOnlineStatusUI(`连接异常：${err?.type || '请重新连接'}`, false);
-    });
-    this.conn.on('close', () => {
-      this.isOnlineConnected = false;
-      this.updateOnlineStatusUI('好友连接已断开', false);
-      this.updateUI(this.engine.isInCheck(this.engine.turn));
-    });
-    this.conn.on('data', data => {
-      if (!data?.type) return;
-      this.isOnlineConnected = true;
-
+    conn.on('data', data => {
+      if (!isCurrent() || rejected || !data?.type) return;
       if (data.type === 'guest_ready' && this.isRoomHost) {
-        this.updateOnlineStatusUI(`已连入房间 ${this.roomCode}（${this.onlineRole === RED ? '红方' : '黑方'}）`, true);
-        if (this.conn?.open) {
-          this.conn.send({
-            type: 'host_init',
-            hostRole: this.onlineRole === RED ? 'red' : 'black',
-            fen: this.exportBoardToFEN(),
-            isCustomEndgame: Boolean(this.customEndgameSnapshot)
-          });
+        if (data.protocol !== ONLINE_GAME_PROTOCOL) {
+          conn.send({ type: 'protocol_mismatch' });
+          rejectSync('双方游戏版本不同，请刷新页面后重连');
+          return;
         }
-        this.updateRestartButtonLabel();
-        this.updateUI(this.engine.isInCheck(this.engine.turn));
-      } else if (data.type === 'host_init' && !this.isRoomHost) {
-        this.onlineRole = data.hostRole === 'red' ? BLACK : RED;
+        if (this.sendOnlineGameState(conn, 'host_init', { hostRole: this.onlineRole === RED ? 'red' : 'black' })) markConnected();
+        return;
+      }
+      if (data.type === 'protocol_mismatch') {
+        rejectSync('双方游戏版本不同，请刷新页面后重连');
+        return;
+      }
+      if ((data.type === 'host_init' || data.type === 'sync_board') && !this.isRoomHost) {
+        if (data.protocol !== ONLINE_GAME_PROTOCOL) {
+          rejectSync('双方游戏版本不同，请刷新页面后重连');
+          return;
+        }
+        if (!this.importOnlineGameState(data.state)) {
+          rejectSync('棋局同步失败，请重新连接房间');
+          return;
+        }
+        if (data.type === 'host_init') this.onlineRole = data.hostRole === 'black' ? RED : BLACK;
         this.desiredSpherical.theta = this.onlineRole === BLACK ? Math.PI : 0;
-        if (data.fen) {
-          this.loadBoardFromFEN(data.fen, {
-            isOnlineSync: true,
-            isCustomEndgame: Boolean(data.isCustomEndgame)
-          });
-        }
-        this.setGameMode('pvp');
-        this.updatePiecesOrientation();
-        this.updateOnlineStatusUI(`已连入房间 ${this.roomCode}（${this.onlineRole === RED ? '红方' : '黑方'}）`, true);
-        this.updateRestartButtonLabel();
-        this.updateUI(this.engine.isInCheck(this.engine.turn));
-      } else if (data.type === 'role_info') {
+        markConnected();
+        if (data.rematch) this.showCenterCallout('双方同意' + (data.isPlayAgain ? '再来一局' : '重新对局') + ' · 棋盘重置', this.onlineRole || RED);
+        return;
+      }
+      if (!this.isOnlineInRoom()) return;
+      if (data.type === 'role_info') {
         if (!this.isRoomHost && data.role) {
           this.onlineRole = data.role === 'red' ? BLACK : RED;
         }
@@ -546,30 +688,19 @@ Object.assign(Xiangqi3DApp.prototype, {
         this.hideAllActionModals();
         this.sfx.playSelect();
         document.getElementById('rematch-request-modal')?.classList.remove('hidden');
-      } else if (data.type === 'rematch_accept') {
-        const label = (data.isPlayAgain || this.lastRematchWasPlayAgain) ? '再来一局' : '重新对局';
+      } else if (data.type === 'rematch_accept' && this.isRoomHost && this.pendingRematchRequest) {
+        const isPlayAgain = Boolean(data.isPlayAgain || this.lastRematchWasPlayAgain);
         this.resetOnlineGameBoard();
-        this.showCenterCallout(`对方同意${label} · 棋盘重置`, this.onlineRole || RED);
+        if (this.sendOnlineGameState(conn, 'sync_board', { rematch: true, isPlayAgain })) {
+          this.showCenterCallout('对方同意' + (isPlayAgain ? '再来一局' : '重新对局') + ' · 棋盘重置', this.onlineRole || RED);
+        }
       } else if (data.type === 'rematch_reject') {
         const label = (data.isPlayAgain || this.lastRematchWasPlayAgain) ? '再来一局' : '重新对局';
         this.pendingRematchRequest = false;
         clearTimeout(this.rematchRequestTimeout);
         this.showCenterCallout(`对方拒绝了${label}`, this.onlineRole || RED);
-      } else if (data.type === 'request_sync' && this.isRoomHost && this.conn?.open) {
-        this.conn.send({
-          type: 'sync_board',
-          fen: this.exportBoardToFEN(),
-          isCustomEndgame: Boolean(this.customEndgameSnapshot)
-        });
-      } else if (data.type === 'sync_board' && data.fen) {
-        this.loadBoardFromFEN(data.fen, {
-          isOnlineSync: true,
-          isCustomEndgame: Boolean(data.isCustomEndgame)
-        });
-        this.setGameMode('pvp');
-        this.updatePiecesOrientation();
-        this.updateRestartButtonLabel();
-        this.updateUI(this.engine.isInCheck(this.engine.turn));
+      } else if (data.type === 'request_sync' && this.isRoomHost) {
+        this.sendOnlineGameState(conn, 'sync_board');
       } else if (data.type === 'undo_request') {
         if (this.engine.history.length > 0 && !this.isBusy) {
           this.hideAllActionModals();
@@ -589,12 +720,16 @@ Object.assign(Xiangqi3DApp.prototype, {
         this.showCenterCallout('对方拒绝悔棋', this.onlineRole || RED);
         this.updateUI(this.engine.isInCheck(this.engine.turn));
       } else if (data.type === 'move' && data.move) {
-        if (data.revealedType) {
-          const mp = this.engine.board[data.move.fr]?.[data.move.fc];
-          if (mp && mp.isHidden) {
-            mp.realType = data.revealedType;
-            mp.realChar = PIECE_CHARS[mp.color]?.[data.revealedType] || mp.char;
-          }
+        const { fr, fc, tr, tc } = data.move;
+        const inBounds = (r, c) => Number.isInteger(r) && Number.isInteger(c) && this.engine.inBounds(r, c);
+        const mover = inBounds(fr, fc) && this.engine.board[fr][fc];
+        const expectedReveal = mover?.isHidden ? mover.realType : null;
+        if (this.gameOver || !mover || mover.color === this.onlineRole || mover.color !== this.engine.turn ||
+            (data.revealedType ?? null) !== expectedReveal || !inBounds(tr, tc) ||
+            !this.engine.getLegalMoves(fr, fc).some(m => m.tr === tr && m.tc === tc)) {
+          if (this.isRoomHost) this.sendOnlineGameState(conn, 'sync_board');
+          else conn.send({ type: 'request_sync' });
+          return;
         }
         this.executeMoveAnimated(data.move, null, true);
       }
@@ -611,10 +746,7 @@ Object.assign(Xiangqi3DApp.prototype, {
     this.isRoomHost = false;
     this.isOnlineConnected = false;
     this.roomCode = null;
-    this.pendingRematchRequest = false;
-    this.pendingDrawRequest = false;
-    this.pendingUndoRequest = false;
-    this.hideAllActionModals();
+    this.clearOnlineRequests();
     document.getElementById('btn-offer-draw')?.classList.add('hidden');
     document.getElementById('btn-resign')?.classList.add('hidden');
     if (!silent) {

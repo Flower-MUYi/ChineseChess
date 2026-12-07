@@ -892,10 +892,14 @@ Object.assign(Xiangqi3DApp.prototype, {
         }
 
         if (vfxContext?.setCameraOverride) {
+          const framedModels = [chariot0, chariot1, rookItem0?.mesh, rookItem1?.mesh].filter(model => model?.visible);
+          const framing = { points: framedModels.flatMap(model => this.cinematicFramingBox(
+            { x: model.position.x, y: model.position.y + 0.66, z: model.position.z },
+            0.98 * model.scale.x, 0.85 * model.scale.y, 1.25 * model.scale.z)) };
           if (p < 0.44) {
-            vfxContext.setCameraOverride(new THREE.Vector3(0, 1.15, 0), 12.2, 0.88, Math.sin(p * Math.PI * 2) * 0.28);
+            vfxContext.setCameraOverride(new THREE.Vector3(0, 1.15, 0), 12.2, 0.88, Math.sin(p * Math.PI * 2) * 0.28, false, false, framing);
           } else if (p < 0.78) {
-            vfxContext.setCameraOverride(new THREE.Vector3(0, 0.45, 0), 10.4, 0.94, (p - 0.44) * 0.65);
+            vfxContext.setCameraOverride(new THREE.Vector3(0, 0.45, 0), 10.4, 0.94, (p - 0.44) * 0.65, false, false, framing);
           }
         }
       });
@@ -3350,7 +3354,10 @@ Object.assign(Xiangqi3DApp.prototype, {
               new THREE.Vector3(swordPos.x, swordPos.y + 0.65, swordPos.z),
               THREE.MathUtils.lerp(12.2, 10.6, assembleT),
               THREE.MathUtils.lerp(0.88, 0.96, assembleT),
-              0.18 + assembleT * 0.20
+              0.18 + assembleT * 0.20,
+              false,
+              false,
+              { points: this.cinematicFramingBox(greatsword.position, 1.9, 3.0, 0.95) }
             );
           }
         } else {
@@ -3396,7 +3403,13 @@ Object.assign(Xiangqi3DApp.prototype, {
               new THREE.Vector3(kPos.x, THREE.MathUtils.lerp(4.4, 0.95, plungeT), kPos.z),
               11.2,
               0.90,
-              THREE.MathUtils.lerp(0.38, 0.16, plungeT)
+              THREE.MathUtils.lerp(0.38, 0.16, plungeT),
+              false,
+              false,
+              { points: [
+                ...this.cinematicFramingBox(greatsword.position, 1.9 * swordFadeOut, 3.0 * swordFadeOut, 0.95 * swordFadeOut),
+                ...this.cinematicFramingBox(kPos, 0.75, 0.7, 0.75)
+              ] }
             );
           }
         }
@@ -4585,6 +4598,20 @@ Object.assign(Xiangqi3DApp.prototype, {
       cloudRingDiscOuter.rotation.x = Math.PI / 2;
       cloudRingDiscOuter.position.set(0, 15.9, 0);
       group.add(cloudRingDiscInner, cloudRingDiscOuter);
+      const cloudFramingDirections = Array.from({ length: 64 }, (_, i) => {
+        const a = i * Math.PI * 2 / 64;
+        return { x: Math.cos(a), z: Math.sin(a) };
+      });
+      const cloudShotFraming = (p, cloudDisperseT) => {
+        const radius = 8.8 * (1 + cloudDisperseT * 0.52);
+        return {
+          weight: smoothstep(0.09, 0.16, p) * (1 - smoothstep(0.27, 0.41, p)),
+          points: [
+            ...cloudFramingDirections.map(d => ({ x: d.x * radius, y: 15.9, z: d.z * radius })),
+            ...this.cinematicFramingBox(giantSunGroup.position, 2.15, 2.15, 2.15)
+          ]
+        };
+      };
 
       const wreathedClouds = [];
       for (let c = 0; c < 36; c++) {
@@ -4970,6 +4997,13 @@ Object.assign(Xiangqi3DApp.prototype, {
         // =====================================================================
         // 分阶段镜头与动作编排
         // =====================================================================
+        if (vfxContext) {
+          // Screen-space coverage works regardless of board yaw, aspect ratio or camera distance.
+          vfxContext.cutCoverAlpha = Math.max(
+            this.getCinematicCutAlpha(p, 0.444, 0.458, 0.489, 0.525),
+            this.getCinematicCutAlpha(p, 0.723, 0.735, 0.763, 0.802)
+          );
+        }
         if (p < 0.09) {
           // 阶段 1 (0.00 -> 0.09): “将（帅）”飞跃落至场地中心 (0, 0.02, 0)
           const landT = smoothstep(0.0, 0.08, p);
@@ -5082,7 +5116,9 @@ Object.assign(Xiangqi3DApp.prototype, {
               camRad,
               camPhi,
               spiralT * 0.25,
-              true
+              true,
+              false,
+              cloudShotFraming(p, cloudDisperseT)
             );
           }
         } else if (p < 0.472) {
@@ -5199,7 +5235,9 @@ Object.assign(Xiangqi3DApp.prototype, {
               camRad,
               camPhi,
               camThetaOff,
-              true
+              true,
+              false,
+              cloudShotFraming(p, cloudDisperseT)
             );
           }
         } else if (p < 0.74) {

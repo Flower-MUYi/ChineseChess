@@ -7,7 +7,7 @@ const sources = ['constants', 'engine', 'app', 'share-qr', 'replay'].map(f =>
   fs.readFileSync(path.join(__dirname, '../ChineseChessJS', f + '.js'), 'utf8')).join('\n');
 const plain = v => JSON.parse(JSON.stringify(v, (k, x) => k === 'id' ? undefined : x));
 function setup(variant = 'jieqi') {
-  const glyphs = [], qrLinks = [], view = {};
+  const glyphs = [], strokes = [], qrLinks = [], view = {};
   const classList = { toggle(k, val){ this[k] = val; }, add(k){ this[k] = true; }, remove(k){ this[k] = false; } };
   for (const id of ['jieqi-poster-tier','jieqi-poster-options','share-poster-img','share-poster-qr','share-qr-notice'])
     view[id] = {classList: Object.create(classList), querySelector: () => ({ width: 220 })};
@@ -16,6 +16,7 @@ function setup(variant = 'jieqi') {
     const ctx = new Proxy(state, { get(o, k) {
       if (k === 'save') return () => stack.push({...o});
       if (k === 'restore') return () => Object.assign(o, stack.pop());
+      if (k === 'stroke') return () => strokes.push(o.globalAlpha);
       if (k === 'measureText') return () => ({width: 100});
       if (k === 'createRadialGradient' || k === 'createLinearGradient') return () => ({addColorStop(){}});
       return o[k] ?? (()=>{});
@@ -39,7 +40,7 @@ function setup(variant = 'jieqi') {
     app[method] = () => {};
   app.setGameMode = (mode) => {app.gameMode = mode;};
   app.initReplaySession(app.engine.board, app.engine.turn);
-  return {app, glyphs, qrLinks, view};
+  return {app, glyphs, strokes, qrLinks, view};
 }
 function move(app, fr, fc, tr, tc) {
   const m = app.engine.getLegalMoves(fr,fc).find(m=>m.tr===tr && m.tc===tc);
@@ -50,7 +51,7 @@ function move(app, fr, fc, tr, tc) {
 }
 const data = app => new URL(app.currentShareUrl).searchParams.get('replay');
 test('live link and both poster choices restore the original hidden deal, flips, capture and side',()=>{
-  const {app, glyphs, qrLinks, view} = setup();
+  const {app, glyphs, strokes, qrLinks, view} = setup();
   // Cannon jumps the opposing cannon to capture a hidden horse-position piece.
   move(app,7,1,0,1);
   const final = plain(app.engine.board), initial = plain(app.replaySnapshots[0].board);
@@ -59,10 +60,15 @@ test('live link and both poster choices restore the original hidden deal, flips,
   const link = app.currentShareUrl;
   const hidden = app.engine.board.flat().filter(p=>p?.isHidden);
   assert.equal(glyphs.filter(g=>g.size===42).length,0);
+  assert.equal(strokes.filter(alpha => alpha === 0.18).length, 0);
+  strokes.length = 0;
   app.setJieqiPosterTier('ghost');
-  assert.deepEqual(glyphs.filter(g=>g.size===42).map(g=>[g.char,g.alpha]), Array.from(hidden, p=>[p.realChar,0.55]));
+  assert.deepEqual(glyphs.filter(g=>g.size===42).map(g=>[g.char,g.alpha]), Array.from(hidden, p=>[p.realChar,0.82]));
+  assert.equal(strokes.filter(alpha => alpha === 0.18).length, hidden.length * 9);
   glyphs.length=0;
+  strokes.length=0;
   app.setJieqiPosterTier('hidden');
+  assert.equal(strokes.filter(alpha => alpha === 0.18).length, 0);
   assert.equal(glyphs.filter(g=>g.size===42).length,0);
   assert.equal(app.currentShareUrl,link);
   assert.deepEqual(qrLinks,[link,link,link]);
